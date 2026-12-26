@@ -999,17 +999,15 @@ app.post('/api/internal-transfer', async(req,res)=>{
   let debitApplied=false,creditApplied=false,senderBalanceRef=null,receiverBalanceRef=null,senderLockRef=null,lockToken='',requestRef=null,requestId='',senderUid='',receiverUid='',coin='',amount=0,totalDebit=0;
   try{
     if(!db) return res.status(503).json({ok:false,error:'database-unavailable'});
-    senderUid=String(req.body.fromUid||'').trim();receiverUid=String(req.body.toUid||'').trim();coin=String(req.body.coin||'').trim().toUpperCase();amount=Number(req.body.amount);const password=String(req.body.password||'');requestId=String(req.body.requestId||'').trim();
+    senderUid=String(req.body.fromUid||'').trim();receiverUid=String(req.body.toUid||'').trim();coin=String(req.body.coin||'').trim().toUpperCase();amount=Number(req.body.amount);requestId=String(req.body.requestId||'').trim();
     if(!/^[A-Za-z0-9_-]{8,100}$/.test(requestId))return res.status(400).json({ok:false,error:'Invalid transfer request. Please retry.'});
     if(!isSafeUid(senderUid)||!isSafeUid(receiverUid)||!/^[A-Za-z0-9_-]{4,128}$/.test(senderUid)||!/^[A-Za-z0-9_-]{4,128}$/.test(receiverUid)||senderUid===receiverUid)return res.status(400).json({ok:false,error:'Invalid recipient UID'});
     if(!/^[A-Z0-9]{2,12}$/.test(coin))return res.status(400).json({ok:false,error:'Invalid asset'});
-    if(!Number.isFinite(amount)||amount<=0||!password)return res.status(400).json({ok:false,error:'Enter a valid amount and login password'});
+    if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({ok:false,error:'Enter a valid amount'});
     const [fromSnap,toSnap]=await Promise.all([db.ref(`users/${senderUid}`).once('value'),db.ref(`users/${receiverUid}`).once('value')]);
     if(!fromSnap.exists())return res.status(404).json({ok:false,error:'Sender account not found'});
     if(!toSnap.exists())return res.status(404).json({ok:false,error:'Recipient account not found'});
     const fromUser=fromSnap.val()||{};
-    const passwordOk=await verifyWalletLoginPassword(fromUser,password);
-    if(!passwordOk)return res.status(401).json({ok:false,error:'Incorrect login password'});
     requestRef=db.ref(`internal_transfer_requests/${requestId}`);
     const reserve=await requestRef.transaction(current=>{if(current&&current.status==='success')return;if(current&&current.status==='processing'&&Number(current.updatedAt||0)>Date.now()-120000)return;return{status:'processing',fromUid:senderUid,toUid:receiverUid,coin,amount,updatedAt:Date.now()}});
     if(!reserve.committed){const existing=(await requestRef.once('value')).val()||{};if(existing.status==='success')return res.json({ok:true,duplicate:true,...(existing.result||{})});return res.status(409).json({ok:false,error:'This transfer request is already processing. Please wait and check your order history.'})}
@@ -1218,8 +1216,7 @@ app.post('/api/user/contact-profile', async (req, res) => {
     const uid = String(req.body && req.body.uid || '').trim();
     const field = String(req.body && req.body.field || '').trim();
     const value = String(req.body && req.body.value || '').trim();
-    const password = String(req.body && req.body.password || '');
-    if (!isSafeUid(uid) || !['phone','email'].includes(field) || password.length < 1 || password.length > 256)
+    if (!isSafeUid(uid) || !['phone','email'].includes(field))
       return res.status(400).json({ ok:false, error:'invalid-request' });
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     // Contact fields are intentionally free-form: no country-code or provider-specific format requirement.
@@ -1230,9 +1227,6 @@ app.post('/api/user/contact-profile', async (req, res) => {
     const userSnap = await userRef.once('value');
     if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
     const user = userSnap.val() || {};
-    const settings = user.settings || {};
-    const passwordOk = await verifyWalletLoginPassword(user,password);
-    if (!passwordOk) return res.status(401).json({ ok:false, error:'incorrect-wallet-password' });
 
     const stamp = Date.now();
     const updates = {};
