@@ -990,7 +990,7 @@ app.get('/api/internal-transfer/qr', async (req,res)=>{
   try{
     const uid=String(req.query.uid||'').trim();
     if(!isSafeUid(uid)) return res.status(400).json({ok:false,error:'invalid-uid'});
-    const qrDataUrl=await qrcode.toDataURL(JSON.stringify({type:'xwallet-transfer',uid}),{errorCorrectionLevel:'M',margin:2,width:320,color:{dark:'#071226',light:'#FFFFFF'}});
+    const qrDataUrl=await qrcode.toDataURL(JSON.stringify({type:'xwallet-transfer',uid}),{errorCorrectionLevel:'H',margin:2,width:320,color:{dark:'#071226',light:'#FFFFFF'}});
     return res.json({ok:true,uid,qrDataUrl});
   }catch(e){console.error('/api/internal-transfer/qr error',e);return res.status(500).json({ok:false,error:'qr-generation-failed'});}
 });
