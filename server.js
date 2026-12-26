@@ -600,32 +600,63 @@ function broadcastSSE(payloadObj){
   global.__sseClients = toKeep;
 }
 
-async function calcPortfolio(uid){
-  const port = {};
-  const orderTypes = ['buysell', 'swap'];
-  for (const t of orderTypes) {
-    const osnap = await db.ref(`orders/${t}`).once('value');
-    const orders = osnap.val() || {};
-    for (const [, o] of Object.entries(orders)) {
-      if (String(o.userId) !== uid) continue;
-      if (t === 'buysell') {
-        const coin = o.coin || '';
-        const qty = Number(o.coinQty || 0);
-        const isBuy = String(o.side || o.tradeType || '').toLowerCase() === 'buy';
-        if (coin && qty > 0) port[coin] = (port[coin] || 0) + (isBuy ? qty : -qty);
-      }
-      if (t === 'swap') {
-        const scoin = o.coin || '';
-        const samt = Number(o.amount || 0);
-        const uamt = Number(o.usdtAmount || 0);
-        if (scoin && samt > 0) port[scoin] = (port[scoin] || 0) - samt;
-        if (uamt > 0) port['USDT'] = (port['USDT'] || 0) + uamt;
-      }
+// Read only the requested user's orders. The two indexed queries preserve legacy records
+// that stored the owner in either `userId` or `user`.
+async function queryOrdersForUser(type, uid){
+  if(!db) throw new Error('firebase-unavailable');
+  const ref = db.ref(`orders/${type}`);
+  const [byUserId, byLegacyUser] = await Promise.all([
+    ref.orderByChild('userId').equalTo(String(uid)).once('value'),
+    ref.orderByChild('user').equalTo(String(uid)).once('value')
+  ]);
+  const found = new Map();
+  for(const snap of [byUserId, byLegacyUser]){
+    const value = snap.exists() ? snap.val() : null;
+    if(!value) continue;
+    if(Array.isArray(value)){
+      value.forEach((order, index)=>{
+        if(order && (String(order.userId||'')===String(uid) || String(order.user||'')===String(uid))) found.set(String(index), order);
+      });
+    }else{
+      Object.entries(value).forEach(([key, order])=>{
+        if(order && (String(order.userId||'')===String(uid) || String(order.user||'')===String(uid))) found.set(key, order);
+      });
     }
   }
+  return Array.from(found.values());
+}
+
+async function calcPortfolio(uid){
+  const port = {};
+  const [buysellOrders, swapOrders, transferSnap] = await Promise.all([
+    queryOrdersForUser('buysell', uid),
+    queryOrdersForUser('swap', uid),
+    db.ref(`users/${uid}/internalTransfers`).once('value')
+  ]);
+  for(const o of buysellOrders){
+    const coin = o.coin || '';
+    const qty = Number(o.coinQty || o.qty || o.quantity || 0);
+    const isBuy = String(o.side || o.tradeType || o.type || '').toLowerCase() === 'buy';
+    if(coin && qty > 0) port[coin] = (port[coin] || 0) + (isBuy ? qty : -qty);
+  }
+  for(const o of swapOrders){
+    const scoin = o.coin || '';
+    const samt = Number(o.amount || 0);
+    const uamt = Number(o.usdtAmount || 0);
+    if(scoin && samt > 0) port[scoin] = (port[scoin] || 0) - samt;
+    if(uamt > 0) port.USDT = (port.USDT || 0) + uamt;
+  }
+  const transferRows = transferSnap.exists() ? Object.values(transferSnap.val() || {}) : [];
+  for(const t of transferRows){
+    if(!t || !t.coin || String(t.coin).toUpperCase()==='USDT') continue;
+    const coin=String(t.coin).toUpperCase(), amount=Number(t.amount||0), fee=Number(t.fee||0);
+    if(!Number.isFinite(amount)||amount<=0) continue;
+    if(t.direction==='sent') port[coin]=(port[coin]||0)-amount-fee;
+    if(t.direction==='received') port[coin]=(port[coin]||0)+amount;
+  }
   const filtered = {};
-  for (const [coin, qty] of Object.entries(port)) {
-    if (qty > 0.0000001) filtered[coin] = Number(qty.toFixed(6));
+  for(const [coin, qty] of Object.entries(port)){
+    if(qty > 0.0000001) filtered[coin] = Number(qty.toFixed(6));
   }
   return filtered;
 }
@@ -866,8 +897,8 @@ app.post('/api/recovery/snapshot/backup', async (req, res) => {
         if (t === 'buysell') {
           o.type = o.side || o.tradeType || o.type || 'buy';
           const coin = o.coin || '';
-          const coinQty = Number(o.coinQty || 0);
-          const isBuy = (String(o.side || o.tradeType || '').toLowerCase() === 'buy');
+          const coinQty = Number(o.coinQty || o.qty || o.quantity || 0);
+          const isBuy = (String(o.side || o.tradeType || o.type || '').toLowerCase() === 'buy');
           if (coin && coinQty > 0) {
             portfolioMap[coin] = (portfolioMap[coin] || 0) + (isBuy ? coinQty : -coinQty);
           }
@@ -928,84 +959,127 @@ app.post('/api/recovery/snapshot/restore', async (req, res) => {
   }
 });
 
+// ===== X-WALLET internal transfer support (same Firebase account ledger) =====
+app.get('/api/internal-transfer/qr', async (req,res)=>{
+  try{
+    const uid=String(req.query.uid||'').trim();
+    if(!isSafeUid(uid)) return res.status(400).json({ok:false,error:'invalid-uid'});
+    const qrDataUrl=await qrcode.toDataURL(JSON.stringify({type:'xwallet-transfer',uid}),{errorCorrectionLevel:'M',margin:2,width:320,color:{dark:'#071226',light:'#FFFFFF'}});
+    return res.json({ok:true,uid,qrDataUrl});
+  }catch(e){console.error('/api/internal-transfer/qr error',e);return res.status(500).json({ok:false,error:'qr-generation-failed'});}
+});
+
+app.post('/api/internal-transfer', async(req,res)=>{
+  let debitApplied=false,creditApplied=false,senderBalanceRef=null,receiverBalanceRef=null,senderLockRef=null,lockToken='',requestRef=null,requestId='',senderUid='',receiverUid='',coin='',amount=0,totalDebit=0;
+  try{
+    if(!db) return res.status(503).json({ok:false,error:'database-unavailable'});
+    senderUid=String(req.body.fromUid||'').trim();receiverUid=String(req.body.toUid||'').trim();coin=String(req.body.coin||'').trim().toUpperCase();amount=Number(req.body.amount);const password=String(req.body.password||'');requestId=String(req.body.requestId||'').trim();
+    if(!/^[A-Za-z0-9_-]{8,100}$/.test(requestId))return res.status(400).json({ok:false,error:'Invalid transfer request. Please retry.'});
+    if(!isSafeUid(senderUid)||!isSafeUid(receiverUid)||!/^[A-Za-z0-9_-]{4,128}$/.test(senderUid)||!/^[A-Za-z0-9_-]{4,128}$/.test(receiverUid)||senderUid===receiverUid)return res.status(400).json({ok:false,error:'Invalid recipient UID'});
+    if(!/^[A-Z0-9]{2,12}$/.test(coin))return res.status(400).json({ok:false,error:'Invalid asset'});
+    if(!Number.isFinite(amount)||amount<=0||!password)return res.status(400).json({ok:false,error:'Enter a valid amount and login password'});
+    const [fromSnap,toSnap]=await Promise.all([db.ref(`users/${senderUid}`).once('value'),db.ref(`users/${receiverUid}`).once('value')]);
+    if(!fromSnap.exists())return res.status(404).json({ok:false,error:'Sender account not found'});
+    if(!toSnap.exists())return res.status(404).json({ok:false,error:'Recipient account not found'});
+    const fromUser=fromSnap.val()||{};let passwordOk=false;
+    if(fromUser.passwordHash){try{passwordOk=await bcrypt.compare(password,String(fromUser.passwordHash))}catch(e){}}
+    if(!passwordOk&&fromUser.settings&&fromUser.settings.loginPassword)passwordOk=password===String(fromUser.settings.loginPassword);
+    if(!passwordOk)return res.status(401).json({ok:false,error:'Incorrect login password'});
+    requestRef=db.ref(`internal_transfer_requests/${requestId}`);
+    const reserve=await requestRef.transaction(current=>{if(current&&current.status==='success')return;if(current&&current.status==='processing'&&Number(current.updatedAt||0)>Date.now()-120000)return;return{status:'processing',fromUid:senderUid,toUid:receiverUid,coin,amount,updatedAt:Date.now()}});
+    if(!reserve.committed){const existing=(await requestRef.once('value')).val()||{};if(existing.status==='success')return res.json({ok:true,duplicate:true,...(existing.result||{})});return res.status(409).json({ok:false,error:'This transfer request is already processing. Please wait and check your order history.'})}
+    const price=coin==='USDT'?1:Number(getUSDTPrice(coin));if(!Number.isFinite(price)||price<=0)throw new Error('Asset price is temporarily unavailable. Please try again.');
+    const usdValue=amount*price,feeRate=usdValue<1000?0.005:(usdValue<5000?0.01:0.015),fee=Number((amount*feeRate).toFixed(8));totalDebit=Number((amount+fee).toFixed(8));
+    const transferId='IT'+Date.now().toString(36).toUpperCase()+crypto.randomBytes(5).toString('hex').toUpperCase();
+    if(coin==='USDT'){
+      senderBalanceRef=db.ref(`users/${senderUid}/balance`);receiverBalanceRef=db.ref(`users/${receiverUid}/balance`);
+      const debit=await senderBalanceRef.transaction(v=>{const n=Number(v||0);return n+1e-10>=totalDebit?Number((n-totalDebit).toFixed(8)):undefined});if(!debit.committed)throw new Error('Insufficient available USDT balance including transfer fee');debitApplied=true;
+      const credit=await receiverBalanceRef.transaction(v=>Number(((Number(v)||0)+amount).toFixed(8)));if(!credit.committed)throw new Error('Unable to credit recipient balance');creditApplied=true;
+    }else{
+      senderLockRef=db.ref(`users/${senderUid}/internalTransferLocks/${coin}`);lockToken=uuidv4();
+      const lock=await senderLockRef.transaction(current=>{if(current&&Number(current.expiresAt||0)>Date.now())return;return{token:lockToken,expiresAt:Date.now()+30000}});if(!lock.committed)throw new Error('Another transfer for this asset is being processed. Please retry shortly.');
+      const pf=await calcPortfolio(senderUid),available=Number(pf[coin]||0);if(available+1e-10<totalDebit)throw new Error(`Insufficient ${coin} balance including transfer fee`);
+    }
+    const ts=Date.now(),record={orderId:transferId,transferId,requestId,fromUid:senderUid,toUid:receiverUid,coin,amount:Number(amount.toFixed(8)),fee,totalDebit,feeRate,usdValue:Number(usdValue.toFixed(2)),status:'success',timestamp:ts,createdAt:ts};
+    const updates={};updates[`orders/transfers/${transferId}`]=record;updates[`users/${senderUid}/internalTransfers/${transferId}`]={...record,direction:'sent'};updates[`users/${receiverUid}/internalTransfers/${transferId}`]={...record,direction:'received'};updates[`internal_transfer_requests/${requestId}`]={status:'success',fromUid:senderUid,toUid:receiverUid,coin,amount,transferId,updatedAt:Date.now(),result:{transferId,coin,amount:record.amount,fee,totalDebit,status:'success'}};
+    try{await db.ref().update(updates)}catch(writeError){if(creditApplied)await receiverBalanceRef.transaction(v=>Number(((Number(v)||0)-amount).toFixed(8)));if(debitApplied)await senderBalanceRef.transaction(v=>Number(((Number(v)||0)+totalDebit).toFixed(8)));debitApplied=false;creditApplied=false;throw writeError}
+    broadcastSSE({type:'internal-transfer',userId:senderUid,order:record,direction:'sent'});broadcastSSE({type:'internal-transfer',userId:receiverUid,order:record,direction:'received'});
+    if(coin==='USDT'){broadcastSSE({type:'balance',userId:senderUid,balance:Number((Number((await senderBalanceRef.once('value')).val())||0).toFixed(8)),source:'internal-transfer'});broadcastSSE({type:'balance',userId:receiverUid,balance:Number((Number((await receiverBalanceRef.once('value')).val())||0).toFixed(8)),source:'internal-transfer'});}
+    return res.json({ok:true,transferId,coin,amount:record.amount,fee,totalDebit,feeRate,usdValue:record.usdValue});
+  }catch(e){
+    if(creditApplied&&receiverBalanceRef){try{await receiverBalanceRef.transaction(v=>Number(((Number(v)||0)-amount).toFixed(8)))}catch(x){console.error('[internal-transfer] receiver rollback failed',x.message)}}
+    if(debitApplied&&senderBalanceRef){try{await senderBalanceRef.transaction(v=>Number(((Number(v)||0)+totalDebit).toFixed(8)))}catch(x){console.error('[internal-transfer] sender rollback failed',x.message)}}
+    if(requestRef&&requestId){try{await requestRef.update({status:'failed',error:String(e.message||'transfer-failed').slice(0,180),updatedAt:Date.now()})}catch(x){}}
+    console.error('/api/internal-transfer error',e);const message=String(e.message||'Transfer failed');return res.status(/Insufficient|unavailable|processing|retry/i.test(message)?400:500).json({ok:false,error:message});
+  }finally{if(senderLockRef&&lockToken){try{await senderLockRef.transaction(current=>current&&current.token===lockToken?null:undefined)}catch(e){}}}
+});
+
 // ===== 统一同步端点：余额 + 持仓 + 所有订单（钱包页用） =====
 app.get('/api/sync/:uid', async (req, res) => {
+  const startedAt = Date.now();
   try {
     const uid = String(req.params.uid || '').trim();
-    if (!isSafeUid(uid)) return res.status(400).json({ ok: false, error: 'invalid uid' });
+    if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid uid' });
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
 
-    const userExistsSnap = await db.ref(`users/${uid}`).once('value');
-    if (!userExistsSnap.exists()) return res.status(404).json({ ok:false, uid, error:'user-not-found' });
+    const [userSnap, balanceSnap, settingsSnap] = await Promise.all([
+      db.ref(`users/${uid}`).once('value'),
+      db.ref(`users/${uid}/balance`).once('value'),
+      db.ref(`users/${uid}/settings`).once('value')
+    ]);
+    if (!userSnap.exists()) return res.status(404).json({ ok:false, uid, userExists:false, error:'user-not-found' });
 
-    // 1. 余额
-    const balSnap = await db.ref(`users/${uid}/balance`).once('value');
-    const balance = safeNumber(balSnap.val(), 0);
-
-    // 2. 从 orders/ 路径读取所有类型完整订单
-    const orderTypes = ['recharge', 'withdraw', 'buysell', 'swap', 'plan'];
-    const grouped = { recharge: [], withdraw: [], buysell: [], swap: [], plan: [] };
+    const orderTypes = ['recharge', 'withdraw', 'buysell', 'swap', 'plan', 'loans'];
+    const grouped = { recharge:[], withdraw:[], buysell:[], swap:[], plan:[], loans:[], transfers:[] };
+    const snapshots = await Promise.all(orderTypes.map(type => queryOrdersForUser(type, uid)));
     const portfolioMap = {};
 
-    const snapshots = await Promise.all(
-      orderTypes.map(t => db.ref(`orders/${t}`).once('value'))
-    );
-
-    for (let i = 0; i < orderTypes.length; i++) {
-      const t = orderTypes[i];
-      const snap = snapshots[i];
-      const raw = snap.exists() ? snap.val() : {};
-      const orders = Object.values(raw).filter(o => o.userId === uid || o.user === uid);
-
-      // 添加 type 标记确保前端能识别
-      for (const o of orders) {
-        o.orderType = t;
-        // buysell 统一 type 字段给前端
-        if (t === 'buysell') {
-          o.type = o.side || o.tradeType || o.type || 'buy';
-          // 聚合持仓
-          const coin = o.coin || '';
-          const coinQty = Number(o.coinQty || 0);
-          const isBuy = (String(o.side || o.tradeType || '').toLowerCase() === 'buy');
-          if (coin && coinQty > 0) {
-            portfolioMap[coin] = (portfolioMap[coin] || 0) + (isBuy ? coinQty : -coinQty);
-          }
-        }
-        // swap 订单：卖出coin → 获得USDT，反映到持仓
-        if (t === 'swap') {
-          const scoin = o.coin || '';
-          const samt = Number(o.amount || 0);
-          const uamt = Number(o.usdtAmount || 0);
-          if (scoin && samt > 0) {
-            portfolioMap[scoin] = (portfolioMap[scoin] || 0) - samt;
-          }
-          if (uamt > 0) {
-            portfolioMap['USDT'] = (portfolioMap['USDT'] || 0) + uamt;
-          }
+    for(let i=0; i<orderTypes.length; i++){
+      const type = orderTypes[i];
+      const orders = snapshots[i];
+      for(const order of orders){
+        order.orderType = type;
+        if(type === 'buysell'){
+          order.type = order.type || order.side || order.tradeType || 'buy';
+          const coin = order.coin || '';
+          const coinQty = Number(order.coinQty || order.qty || order.quantity || 0);
+          const isBuy = String(order.side || order.tradeType || order.type || '').toLowerCase() === 'buy';
+          if(coin && coinQty > 0) portfolioMap[coin] = (portfolioMap[coin] || 0) + (isBuy ? coinQty : -coinQty);
+        }else if(type === 'swap'){
+          const coin = order.coin || '';
+          const amount = Number(order.amount || 0);
+          const usdtAmount = Number(order.usdtAmount || 0);
+          if(coin && amount > 0) portfolioMap[coin] = (portfolioMap[coin] || 0) - amount;
+          if(usdtAmount > 0) portfolioMap.USDT = (portfolioMap.USDT || 0) + usdtAmount;
         }
       }
-
-      grouped[t] = sortByTimeDesc(orders);
+      grouped[type] = sortByTimeDesc(orders);
     }
 
-    // 过滤零持仓
+    const transferSnap = await db.ref(`users/${uid}/internalTransfers`).once('value');
+    const transferRows = transferSnap.exists() ? Object.entries(transferSnap.val() || {}) : [];
+    for(const [key,t] of transferRows){
+      if(!t) continue;
+      const row={...t,orderId:t.orderId||t.transferId||key,orderType:'transfers'};
+      grouped.transfers.push(row);
+      const coin=String(t.coin||'').toUpperCase(), amount=Number(t.amount||0), fee=Number(t.fee||0);
+      if(coin && coin!=='USDT' && Number.isFinite(amount) && amount>0){
+        if(t.direction==='sent') portfolioMap[coin]=(portfolioMap[coin]||0)-amount-fee;
+        if(t.direction==='received') portfolioMap[coin]=(portfolioMap[coin]||0)+amount;
+      }
+    }
+    grouped.transfers.sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
     const portfolio = {};
-    for (const [coin, qty] of Object.entries(portfolioMap)) {
-      if (qty > 0.0000001) portfolio[coin] = Number(qty.toFixed(6));
+    for(const [coin, qty] of Object.entries(portfolioMap)){
+      if(qty > 0.0000001) portfolio[coin] = Number(qty.toFixed(8));
     }
-
-    // 3. 用户设置（提款密码、批准钱包等）
-    let settings = {};
-    try {
-      const setSnap = await db.ref(`users/${uid}/settings`).once('value');
-      settings = setSnap.exists() ? setSnap.val() : {};
-    } catch(e) {}
-
-    return res.json({ ok: true, uid, balance, portfolio, orders: grouped, settings });
-
-  } catch (e) {
-    console.error('/api/sync error', e);
-    return res.json({ ok: false, error: e.message });
+    const settings = settingsSnap.exists() ? (settingsSnap.val() || {}) : {};
+    const balance = safeNumber(balanceSnap.val(), 0);
+    console.log('[ACCOUNT_SYNC] completed', JSON.stringify({ uid, counts:Object.fromEntries(orderTypes.map(t=>[t,grouped[t].length])), holdings:Object.keys(portfolio).length, durationMs:Date.now()-startedAt }));
+    return res.json({ ok:true, uid, userExists:true, balance, portfolio, orders:grouped, settings, syncedAt:Date.now() });
+  } catch(e) {
+    console.error('/api/sync error', JSON.stringify({ uid:String(req.params.uid||''), durationMs:Date.now()-startedAt, error:e.message }));
+    return res.status(500).json({ ok:false, error:'account-sync-failed' });
   }
 });
 
@@ -1057,6 +1131,23 @@ app.post('/api/user/set-password', async (req, res) => {
 });
 
 // 获取登录密码明文（供前端同步）
+// Minimal profile compatibility endpoint used by the legacy home password gate.
+app.get('/api/user/profile', async (req, res) => {
+  try {
+    const uid = String(req.query.uid || req.headers['x-user-id'] || '').trim();
+    if(!isSafeUid(uid)) return res.status(400).json({ success:false, error:'missing-or-invalid-uid' });
+    if(!db) return res.status(503).json({ success:false, error:'firebase-unavailable' });
+    const snap = await db.ref(`users/${uid}`).once('value');
+    if(!snap.exists()) return res.status(404).json({ success:false, error:'user-not-found' });
+    const user = snap.val() || {};
+    const settings = user.settings || {};
+    return res.json({ success:true, data:{ has_password:!!(user.passwordHash || settings.loginPassword) } });
+  } catch(e) {
+    console.error('/api/user/profile error', e);
+    return res.status(500).json({ success:false, error:'profile-read-failed' });
+  }
+});
+
 app.get('/api/user/login-password', async (req, res) => {
   try {
     const uid = req.query.uid || '';
@@ -1213,47 +1304,20 @@ app.get('/api/orders/swap', async (req, res) => {
 // 支持 query userId 或请求头 X-User-Id（与前端充值/提款提交通道一致）
 app.get('/api/user/orders', async (req, res) => {
   try {
-    if (!db) return res.status(500).json({ ok: false, error: 'Database not connected' });
-
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     const uid = String(req.query.userId || req.headers['x-user-id'] || '').trim();
-    if (!uid) return res.status(400).json({ ok: false, error: 'missing userId' });
-    if (!isSafeUid(uid)) return res.status(400).json({ ok: false, error: 'invalid uid' });
-
-    const match = (o) => o && (String(o.userId) === String(uid) || String(o.user) === String(uid));
-
-    const [rechargeSnap, withdrawSnap, buysellSnap, loansSnap, swapSnap] =
-      await Promise.all([
-        db.ref('orders/recharge').once('value'),
-        db.ref('orders/withdraw').once('value'),
-        db.ref('orders/buysell').once('value'),
-        db.ref('orders/loans').once('value'),
-        db.ref('orders/swap').once('value')
-      ]);
-
-    const toList = (snap) => {
-      const val = snap.val();
-      if (!val) return [];
-      if (Array.isArray(val)) return val.filter(match);
-      return Object.keys(val).map(k => val[k]).filter(match);
-    };
-
-    const sortDesc = (list) => list.sort((a, b) => {
-      const ta = Number(a.timestamp || (a.time_us ? Date.parse(a.time_us) : 0)) || 0;
-      const tb = Number(b.timestamp || (b.time_us ? Date.parse(b.time_us) : 0)) || 0;
-      return tb - ta;
-    });
-
-    return res.json({
-      ok: true,
-      recharge: sortDesc(toList(rechargeSnap)),
-      withdraw: sortDesc(toList(withdrawSnap)),
-      buysell:  sortDesc(toList(buysellSnap)),
-      loans:    sortDesc(toList(loansSnap)),
-      swap:     sortDesc(toList(swapSnap))
-    });
-  } catch (e) {
+    if (!uid) return res.status(400).json({ ok:false, error:'missing userId' });
+    if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid uid' });
+    const types = ['recharge','withdraw','buysell','loans','swap'];
+    const rows = await Promise.all(types.map(type=>queryOrdersForUser(type, uid)));
+    const result = {};
+    types.forEach((type,index)=>{ result[type] = sortByTimeDesc(rows[index]); });
+    const transferSnap = await db.ref(`users/${uid}/internalTransfers`).once('value');
+    result.transfers = transferSnap.exists() ? Object.entries(transferSnap.val() || {}).map(([key,row])=>({ ...row, orderId:row.orderId||row.transferId||key })).sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0)) : [];
+    return res.json({ ok:true, ...result });
+  } catch(e) {
     console.error('/api/user/orders error', e);
-    return res.status(500).json({ ok: false, error: e.message });
+    return res.status(500).json({ ok:false, error:'user-orders-read-failed' });
   }
 });
 
@@ -1390,6 +1454,23 @@ app.post('/admin/confirm-deposit', async (req, res) => {
 /* ---------------------------------------------------------
    Wallet credit (Convert → USDT 即时到账)
 --------------------------------------------------------- */
+// Legacy read-only credit endpoint used by older wallet UI modules.
+// Keep GET strictly read-only; credit mutations remain POST-only below.
+app.get('/wallet/:uid/credit', async (req, res) => {
+  try {
+    const uid = String(req.params.uid || '').trim();
+    if(!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid uid' });
+    if(!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const snap = await db.ref(`users/${uid}`).once('value');
+    if(!snap.exists()) return res.status(404).json({ ok:false, uid, userExists:false, error:'user-not-found' });
+    const user = snap.val() || {};
+    return res.json({ ok:true, uid, userExists:true, balance:safeNumber(user.balance,0), mainBalance:safeNumber(user.balance,0), frozenBalance:safeNumber(user.frozenBalance,0) });
+  } catch(e) {
+    console.error('/wallet/:uid/credit GET error', e);
+    return res.status(500).json({ ok:false, error:'credit-read-failed' });
+  }
+});
+
 app.post('/wallet/:uid/credit', async (req, res) => {
   try {
     if (!db) return res.json({ ok:false, error:'no-db' });

@@ -1,0 +1,7 @@
+{
+  "orders": {
+    "$orderType": {
+      ".indexOn": ["userId", "user"]
+    }
+  }
+}
