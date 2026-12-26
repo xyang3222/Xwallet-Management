@@ -631,21 +631,22 @@ function broadcastSSE(payloadObj){
 async function queryOrdersForUser(type, uid){
   if(!db) throw new Error('firebase-unavailable');
   const ref = db.ref(`orders/${type}`);
-  const [byUserId, byLegacyUser] = await Promise.all([
+  const [byUserId, byLegacyUser, byLegacyUid] = await Promise.all([
     ref.orderByChild('userId').equalTo(String(uid)).once('value'),
-    ref.orderByChild('user').equalTo(String(uid)).once('value')
+    ref.orderByChild('user').equalTo(String(uid)).once('value'),
+    ref.orderByChild('uid').equalTo(String(uid)).once('value')
   ]);
   const found = new Map();
-  for(const snap of [byUserId, byLegacyUser]){
+  for(const snap of [byUserId, byLegacyUser, byLegacyUid]){
     const value = snap.exists() ? snap.val() : null;
     if(!value) continue;
     if(Array.isArray(value)){
       value.forEach((order, index)=>{
-        if(order && (String(order.userId||'')===String(uid) || String(order.user||'')===String(uid))) found.set(String(index), order);
+        if(order && (String(order.userId||'')===String(uid) || String(order.user||'')===String(uid) || String(order.uid||'')===String(uid))) found.set(String(index), order);
       });
     }else{
       Object.entries(value).forEach(([key, order])=>{
-        if(order && (String(order.userId||'')===String(uid) || String(order.user||'')===String(uid))) found.set(key, order);
+        if(order && (String(order.userId||'')===String(uid) || String(order.user||'')===String(uid) || String(order.uid||'')===String(uid))) found.set(key, order);
       });
     }
   }
@@ -660,13 +661,13 @@ async function calcPortfolio(uid){
     db.ref(`users/${uid}/internalTransfers`).once('value')
   ]);
   for(const o of buysellOrders){
-    const coin = o.coin || '';
+    const coin = String(o.coin || '').toUpperCase();
     const qty = Number(o.coinQty || o.qty || o.quantity || 0);
     const isBuy = String(o.side || o.tradeType || o.type || '').toLowerCase() === 'buy';
     if(coin && qty > 0) port[coin] = (port[coin] || 0) + (isBuy ? qty : -qty);
   }
   for(const o of swapOrders){
-    const scoin = o.coin || '';
+    const scoin = String(o.coin || '').toUpperCase();
     const samt = Number(o.amount || 0);
     const uamt = Number(o.usdtAmount || 0);
     if(scoin && samt > 0) port[scoin] = (port[scoin] || 0) - samt;
