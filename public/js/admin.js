@@ -62,8 +62,7 @@
 
   document.getElementById('btnShowLogin').onclick = () => { document.getElementById('loginBox').style.display = 'block'; }
 
-  document.getElementById('btnLogin').onclick = async () => {
- async function submitAdminLogin() {
+  async function submitAdminLogin() {
   const id = document.getElementById('adminName').value.trim();
   const pw = document.getElementById('adminPassword').value;
   if (!id || !pw) return alert('请输入管理员ID与密码');
@@ -101,6 +100,8 @@
     alert('请求失败'); 
   }
 }
+document.getElementById('btnLogin').onclick = submitAdminLogin;
+
 async function checkIf2FAEnabled(adminId) {
   const response = await fetch('/api/admin/verify-2fa', {
     method: 'POST',

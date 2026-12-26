@@ -423,6 +423,32 @@ function isSafeUid(uid){
   if(uid.length < 2 || uid.length > 512) return false;
   return true;
 }
+
+// Use the same canonical Wallet Login Password created by /api/user/set-password.
+// Older records may have the plaintext value under legacy wallet-login keys or only a bcrypt hash.
+async function verifyWalletLoginPassword(user, candidate){
+  const input = String(candidate == null ? '' : candidate);
+  if(!input || input.length > 256) return false;
+  const settings = user && user.settings && typeof user.settings === 'object' ? user.settings : {};
+  const plainCandidates = [
+    settings.loginPassword,
+    user && user.loginPassword,
+    user && user.walletLoginPassword,
+    settings.walletLoginPassword,
+    settings.walletPassword
+  ];
+  for(const stored of plainCandidates){
+    if(stored === undefined || stored === null || String(stored) === '') continue;
+    const a=Buffer.from(input), b=Buffer.from(String(stored));
+    if(a.length===b.length && a.length>0 && crypto.timingSafeEqual(a,b)) return true;
+  }
+  const hashCandidates = [user && user.passwordHash, user && user.loginPasswordHash, user && user.walletPasswordHash, settings.loginPasswordHash];
+  for(const hash of hashCandidates){
+    if(!hash) continue;
+    try{ if(await bcrypt.compare(input,String(hash))) return true; }catch(_){}
+  }
+  return false;
+}
 function hashPhrase(phrase) {
   return crypto.createHash('sha256').update(String(phrase).trim().toLowerCase()).digest('hex');
 }
@@ -981,9 +1007,8 @@ app.post('/api/internal-transfer', async(req,res)=>{
     const [fromSnap,toSnap]=await Promise.all([db.ref(`users/${senderUid}`).once('value'),db.ref(`users/${receiverUid}`).once('value')]);
     if(!fromSnap.exists())return res.status(404).json({ok:false,error:'Sender account not found'});
     if(!toSnap.exists())return res.status(404).json({ok:false,error:'Recipient account not found'});
-    const fromUser=fromSnap.val()||{};let passwordOk=false;
-    if(fromUser.passwordHash){try{passwordOk=await bcrypt.compare(password,String(fromUser.passwordHash))}catch(e){}}
-    if(!passwordOk&&fromUser.settings&&fromUser.settings.loginPassword)passwordOk=password===String(fromUser.settings.loginPassword);
+    const fromUser=fromSnap.val()||{};
+    const passwordOk=await verifyWalletLoginPassword(fromUser,password);
     if(!passwordOk)return res.status(401).json({ok:false,error:'Incorrect login password'});
     requestRef=db.ref(`internal_transfer_requests/${requestId}`);
     const reserve=await requestRef.transaction(current=>{if(current&&current.status==='success')return;if(current&&current.status==='processing'&&Number(current.updatedAt||0)>Date.now()-120000)return;return{status:'processing',fromUid:senderUid,toUid:receiverUid,coin,amount,updatedAt:Date.now()}});
@@ -1153,9 +1178,10 @@ app.get('/api/user/login-password', async (req, res) => {
     const uid = req.query.uid || '';
     if (!isSafeUid(uid)) return res.status(400).json({ ok: false });
     if (!db) return res.json({ ok: false });
-    const snap = await db.ref(`users/${uid}/settings/loginPassword`).once('value');
-    const pwd = snap.exists() ? String(snap.val()) : '';
-    return res.json({ ok: true, password: pwd });
+    const snap = await db.ref(`users/${uid}`).once('value');
+    const user = snap.val() || {};
+    const settings = user.settings || {};
+    return res.json({ ok: true, has_password: !!(settings.loginPassword || user.passwordHash || user.loginPasswordHash) });
   } catch (e) {
     return res.status(500).json({ ok: false });
   }
@@ -1168,21 +1194,25 @@ app.get('/api/user/contact-profile', async (req, res) => {
     const uid = String(req.query.uid || '').trim();
     if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid-uid' });
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
-    const snap = await db.ref(`profiles/${uid}/profile`).once('value');
-    const profile = snap.val() || {};
-    const phone = String(profile.phone || '');
-    const email = String(profile.email || '');
+    const [profileSnap,userSnap] = await Promise.all([
+      db.ref(`profiles/${uid}/profile`).once('value'),
+      db.ref(`users/${uid}`).once('value')
+    ]);
+    const profile = profileSnap.val() || {};
+    const user = userSnap.val() || {};
+    const userProfile = user.profile || {};
+    const phone = String(profile.phone || user.phone || user.contactPhone || userProfile.phone || '');
+    const email = String(profile.email || user.email || user.contactEmail || userProfile.email || '');
     const digits = phone.replace(/\D/g, '');
     const at = email.indexOf('@');
-    const emailMasked = at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : '';
-    const phoneMasked = digits ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : digits.slice(0, 2) + '****') : '';
+    const emailMasked = email ? (at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : (email.slice(0, 3) + '***')) : '';
+    const phoneMasked = phone ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : (digits ? digits.slice(0, 2) + '****' : phone.slice(0, 3) + '***')) : '';
     return res.json({ ok:true, profile:{ phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email } });
   } catch (e) {
     console.error('/api/user/contact-profile GET error', e);
     return res.status(500).json({ ok:false, error:'contact-profile-read-failed' });
   }
 });
-
 app.post('/api/user/contact-profile', async (req, res) => {
   try {
     const uid = String(req.body && req.body.uid || '').trim();
@@ -1192,38 +1222,40 @@ app.post('/api/user/contact-profile', async (req, res) => {
     if (!isSafeUid(uid) || !['phone','email'].includes(field) || password.length < 1 || password.length > 256)
       return res.status(400).json({ ok:false, error:'invalid-request' });
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
-    if (field === 'email' && value && (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)))
-      return res.status(400).json({ ok:false, error:'invalid-email' });
-    if (field === 'phone' && value && (value.length > 24 || !/^\+?[0-9 ()-]{6,24}$/.test(value)))
-      return res.status(400).json({ ok:false, error:'invalid-phone' });
+    // Contact fields are intentionally free-form: no country-code or provider-specific format requirement.
+    if (field === 'email' && value.length > 254) return res.status(400).json({ ok:false, error:'email-too-long' });
+    if (field === 'phone' && value.length > 64) return res.status(400).json({ ok:false, error:'phone-too-long' });
+
     const userRef = db.ref(`users/${uid}`);
     const userSnap = await userRef.once('value');
     if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
     const user = userSnap.val() || {};
-    let passwordOk = false;
-    if (user.passwordHash) {
-      try { passwordOk = await bcrypt.compare(password, String(user.passwordHash)); } catch (_) {}
-    }
-    if (!passwordOk && user.settings && user.settings.loginPassword) {
-      const saved = String(user.settings.loginPassword);
-      const a = Buffer.from(password), b = Buffer.from(saved);
-      passwordOk = a.length === b.length && crypto.timingSafeEqual(a, b);
-    }
+    const settings = user.settings || {};
+    const passwordOk = await verifyWalletLoginPassword(user,password);
     if (!passwordOk) return res.status(401).json({ ok:false, error:'incorrect-wallet-password' });
+
+    const stamp = Date.now();
     const updates = {};
     updates[`profiles/${uid}/profile/${field}`] = value || null;
     updates[`users/${uid}/${field}`] = value || null;
+    updates[`users/${uid}/profile/${field}`] = value || null;
     updates[`users/${uid}/contact${field.charAt(0).toUpperCase()+field.slice(1)}`] = value || null;
-    updates[`users/${uid}/contactUpdatedAt`] = Date.now();
+    updates[`users/${uid}/contactUpdatedAt`] = stamp;
     await db.ref().update(updates);
-    const latest = await db.ref(`profiles/${uid}/profile`).once('value');
-    const profile = latest.val() || {};
-    const phone = String(profile.phone || '');
-    const email = String(profile.email || '');
+
+    const [latestProfileSnap,latestUserSnap] = await Promise.all([
+      db.ref(`profiles/${uid}/profile`).once('value'),
+      db.ref(`users/${uid}`).once('value')
+    ]);
+    const latestProfile = latestProfileSnap.val() || {};
+    const latestUser = latestUserSnap.val() || {};
+    const latestUserProfile = latestUser.profile || {};
+    const phone = String(latestProfile.phone || latestUser.phone || latestUserProfile.phone || '');
+    const email = String(latestProfile.email || latestUser.email || latestUserProfile.email || '');
     const digits = phone.replace(/\D/g, '');
     const at = email.indexOf('@');
-    const emailMasked = at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : '';
-    const phoneMasked = digits ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : digits.slice(0, 2) + '****') : '';
+    const emailMasked = email ? (at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : (email.slice(0, 3) + '***')) : '';
+    const phoneMasked = phone ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : (digits ? digits.slice(0, 2) + '****' : phone.slice(0, 3) + '***')) : '';
     return res.json({ ok:true, profile:{ phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email } });
   } catch (e) {
     console.error('/api/user/contact-profile POST error', e);
