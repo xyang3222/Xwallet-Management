@@ -1,0 +1,22 @@
+{
+  "name": "nexbit-final",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "cors": "^2.8.5",
+    "firebase-admin": "^11.10.0",
+    "bcryptjs": "^2.4.3",
+    "uuid": "^9.0.0",
+    "dotenv": "^16.0.3",
+    "axios": "^1.4.0",
+    "speakeasy": "^2.0.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.16.0",
+    "multer": "^1.4.5-lts.1",
+    "form-data": "^4.0.0"
+  }
+}
