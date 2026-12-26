@@ -651,9 +651,9 @@ app.get('/', (_,res)=> res.send('✅ NEXBIT Backend (RTDB) Running'));
 app.post('/api/users/sync', async (req, res) => {
   try {
     const { userid, userId, invitedBy } = req.body;
-    const uid = userid || userId;
-    if(!uid) return res.json({ ok:false, message:'no uid' });
-    if(!db) return res.json({ ok:true, message:'no-db' });
+    const uid = String(userid || userId || '').trim();
+    if(!uid || !isSafeUid(uid)) return res.status(400).json({ ok:false, message:'invalid uid' });
+    if(!db) return res.status(503).json({ ok:false, userExists:false, error:'firebase-unavailable' });
 
     const userRef = db.ref('users/' + uid);
     const createdSnap = await userRef.child('created').once('value');
@@ -725,10 +725,19 @@ if (
     );
 }
 
-    return res.json({ ok:true });
+    const verifiedSnap = await userRef.once('value');
+    if (!verifiedSnap.exists()) return res.status(503).json({ ok:false, uid, userExists:false, error:'user-sync-not-confirmed' });
+    const verifiedUser = verifiedSnap.val() || {};
+    return res.json({
+      ok:true,
+      uid,
+      userExists:true,
+      balance:safeNumber(verifiedUser.balance, 0),
+      syncedAt:now()
+    });
   } catch(e){
     console.error('users sync error', e);
-    return res.json({ ok:false });
+    return res.status(500).json({ ok:false, userExists:false, error:'users-sync-failed' });
   }
 });
 app.post('/api/users/online', async (req,res)=>{
@@ -924,9 +933,10 @@ app.get('/api/sync/:uid', async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
     if (!isSafeUid(uid)) return res.status(400).json({ ok: false, error: 'invalid uid' });
-    if (!db) return res.json({ ok: true, balance: 0, portfolio: {}, orders: {} });
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
 
-    await ensureUserExists(uid);
+    const userExistsSnap = await db.ref(`users/${uid}`).once('value');
+    if (!userExistsSnap.exists()) return res.status(404).json({ ok:false, uid, error:'user-not-found' });
 
     // 1. 余额
     const balSnap = await db.ref(`users/${uid}/balance`).once('value');
@@ -1318,11 +1328,13 @@ app.get('/wallet/:uid/balance', async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
     if(!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid uid' });
-    if (!db) return res.json({ ok:true, uid, balance: 0, portfolio: {} });
-    const snap = await db.ref(`users/${uid}/balance`).once('value');
-    const balance = safeNumber(snap.exists() ? snap.val() : 0, 0);
+    if (!db) return res.status(503).json({ ok:false, uid, userExists:false, error:'firebase-unavailable' });
+    const userSnap = await db.ref(`users/${uid}`).once('value');
+    if (!userSnap.exists()) return res.status(404).json({ ok:false, uid, userExists:false, error:'user-not-found' });
+    const user = userSnap.val() || {};
+    const balance = safeNumber(user.balance, 0);
     const portfolio = await calcPortfolio(uid);
-    return res.json({ ok:true, uid, balance, portfolio });
+    return res.json({ ok:true, uid, userExists:true, balance, portfolio });
   } catch (e) {
     console.error('/wallet/:uid/balance error', e);
     return res.status(500).json({ ok:false, error: e.message });
@@ -4449,7 +4461,7 @@ app.post('/api/plan/commission', async (req,res)=>{
     try {
         if (!db) return res.status(503).json({ ok:false, message:'firebase-unavailable' });
 
-        const { uid, userid, userId, amount, orderId: rawOrderId } = req.body || {};
+        const { uid, userid, userId, amount, orderId: rawOrderId, plan } = req.body || {};
         const realUid = String(uid || userid || userId || '').trim();
         const orderId = String(rawOrderId || '').trim();
         const amountNum = Number(amount);
@@ -4461,24 +4473,50 @@ app.post('/api/plan/commission', async (req,res)=>{
             return res.status(400).json({ ok:false, message:'valid orderId is required' });
         }
 
-        const userRef = db.ref(`users/${realUid}`);
-        const snap = await userRef.once('value');
-        if (!snap.exists()) return res.status(404).json({ ok:false, message:'user not found' });
+        // Commission can only be created for the exact successful Plan order
+        // already persisted by /wallet/:uid/deduct. Client-supplied amounts are
+        // never trusted as the source of truth.
+        const orderRef = db.ref(`orders/plan/${orderId}`);
+        const orderSnap = await orderRef.once('value');
+        if (!orderSnap.exists()) {
+            return res.status(409).json({ ok:false, message:'plan-order-not-found' });
+        }
+        const order = orderSnap.val() || {};
+        const orderUid = String(order.userId || order.uid || order.user || '');
+        const canonicalAmount = Number(order.amount);
+        if (orderUid !== realUid || !Number.isFinite(canonicalAmount) ||
+            canonicalAmount <= 0 || canonicalAmount !== amountNum ||
+            (plan && String(order.plan || order.planName || '') !== String(plan))) {
+            return res.status(409).json({ ok:false, message:'plan-order-mismatch' });
+        }
 
-        const userData = snap.val() || {};
-        if (!userData.invitedBy) return res.json({ ok:true, duplicate:false, message:'no inviter' });
+        const buyerRef = db.ref(`users/${realUid}`);
+        const buyerSnap = await buyerRef.once('value');
+        if (!buyerSnap.exists()) return res.status(404).json({ ok:false, message:'user-not-found' });
+        const buyer = buyerSnap.val() || {};
+        const inviterUid = String(buyer.invitedBy || '').trim();
+        if (!inviterUid) return res.json({ ok:true, duplicate:false, noCommission:true, orderId, commission:0 });
+        if (!isSafeUid(inviterUid) || inviterUid === realUid) {
+            return res.status(400).json({ ok:false, message:'invalid-inviter' });
+        }
 
-        const inviterUid = String(userData.invitedBy);
-        if (!isSafeUid(inviterUid)) return res.status(400).json({ ok:false, message:'invalid inviter' });
-
-        // Keep the existing commission rule unchanged: Plan amount >= 1000 USDT => 50 USDT.
-        const commission = amountNum >= 1000 ? 50 : 0;
-        if (commission <= 0) return res.json({ ok:true, duplicate:false, message:'no commission' });
+        // Preserve the existing Plan rule exactly: >= 1,000 USDT => 50 USDT.
+        const commission = canonicalAmount >= 1000 ? 50 : 0;
+        if (commission <= 0) return res.json({ ok:true, duplicate:false, noCommission:true, orderId, commission:0 });
 
         const inviterRef = db.ref(`users/${inviterUid}`);
+        const inviterSnap = await inviterRef.once('value');
+        if (!inviterSnap.exists()) return res.status(404).json({ ok:false, message:'inviter-not-found' });
+
         const requestHash = crypto.createHash('sha256').update(JSON.stringify({
-            orderId, realUid, inviterUid, amount:amountNum, commission
+            orderId, realUid, inviterUid, amount:canonicalAmount, commission
         })).digest('hex');
+        const createdAt = Number(order.timestamp || now());
+        const logRef = db.ref(`commissionLogs/PLAN-${orderId}`);
+        const expectedLog = {
+            orderId, fromUid:realUid, inviterUid,
+            amount:canonicalAmount, commission, createdAt
+        };
 
         let txReason = '';
         const tx = await inviterRef.transaction(current => {
@@ -4486,72 +4524,83 @@ app.post('/api/plan/commission', async (req,res)=>{
             const processed = inviter.processedPlanCommissions && typeof inviter.processedPlanCommissions === 'object'
                 ? inviter.processedPlanCommissions : {};
             const prior = processed[orderId];
-
             if (prior) {
                 txReason = prior.requestHash === requestHash ? 'duplicate' : 'orderId-conflict';
                 return;
             }
-
             const oldCommission = Number(inviter.claimableCommission || 0);
+            if (!Number.isFinite(oldCommission)) {
+                txReason = 'invalid-commission-balance';
+                return;
+            }
             txReason = 'committed';
             return {
                 ...inviter,
-                claimableCommission: oldCommission + commission,
+                claimableCommission: Number((oldCommission + commission).toFixed(8)),
                 processedPlanCommissions: {
                     ...processed,
                     [orderId]: {
-                        requestHash,
-                        orderId,
-                        fromUid: realUid,
-                        inviterUid,
-                        amount: amountNum,
-                        commission,
-                        createdAt: Date.now()
+                        requestHash, orderId, fromUid:realUid, inviterUid,
+                        amount:canonicalAmount, commission, createdAt
                     }
                 }
             };
         }, undefined, false);
 
+        const latestInviter = (tx.snapshot && tx.snapshot.val()) || {};
+        const processedRecord = latestInviter.processedPlanCommissions &&
+            latestInviter.processedPlanCommissions[orderId];
+
         if (!tx.committed) {
-            const latestInviter = tx.snapshot.val() || {};
-            const prior = latestInviter.processedPlanCommissions && latestInviter.processedPlanCommissions[orderId];
-            if (prior && prior.requestHash === requestHash) {
-                return res.json({ ok:true, duplicate:true, orderId, commission:0 });
+            if (!processedRecord || processedRecord.requestHash !== requestHash) {
+                if (processedRecord) return res.status(409).json({ ok:false, message:'orderId-conflict' });
+                return res.status(409).json({ ok:false, message:txReason || 'commission-request-not-committed' });
             }
-            if (prior) return res.status(409).json({ ok:false, message:'orderId-conflict' });
-            return res.status(409).json({ ok:false, message:'commission-request-not-committed' });
+            // Recovery: if the balance transaction committed but the process
+            // crashed before writing the log, a retry repairs only the log.
         }
 
-        const updatedInviter = tx.snapshot.val() || {};
-        const updatedCommission = Number(updatedInviter.claimableCommission || 0);
-        const logRef = db.ref(`commissionLogs/PLAN-${orderId}`);
-        await logRef.transaction(current => current || ({
-            orderId,
-            fromUid: realUid,
-            inviterUid,
-            amount: amountNum,
-            commission,
-            createdAt: Date.now()
-        }), undefined, false);
+        const logWrite = await logRef.transaction(current => {
+            if (current) {
+                if (String(current.orderId || '') !== orderId ||
+                    String(current.fromUid || '') !== realUid ||
+                    String(current.inviterUid || '') !== inviterUid ||
+                    Number(current.commission) !== commission) return;
+                return;
+            }
+            return expectedLog;
+        }, undefined, false);
+        const savedLog = (logWrite.snapshot && logWrite.snapshot.val()) || null;
+        if (!savedLog || String(savedLog.orderId || '') !== orderId ||
+            String(savedLog.fromUid || '') !== realUid ||
+            String(savedLog.inviterUid || '') !== inviterUid ||
+            Number(savedLog.commission) !== commission) {
+            return res.status(500).json({ ok:false, message:'commission-log-recovery-failed', orderId });
+        }
 
+        const updatedSnap = await inviterRef.once('value');
+        const updatedInviter = updatedSnap.val() || {};
+        const updatedCommission = Number(updatedInviter.claimableCommission || 0);
         try {
             broadcastSSE({
-                type:'commission',
-                userId:inviterUid,
+                type:'commission', userId:inviterUid,
                 claimableCommission:updatedCommission,
                 claimedCommission:Number(updatedInviter.claimedCommission || 0)
             });
         } catch (e) {}
 
-        console.log(`Plan commission success ${realUid} -> ${inviterUid} +${commission} (order ${orderId})`);
-        return res.json({ ok:true, duplicate:false, orderId, commission });
-
+        console.log(`Plan commission ${tx.committed ? 'processed' : 'recovered'} ${realUid} -> ${inviterUid} +${commission} (order ${orderId})`);
+        return res.json({
+            ok:true, duplicate:!tx.committed, recovered:!tx.committed,
+            orderId, commission:tx.committed ? commission : 0,
+            claimableCommission:updatedCommission
+        });
     } catch(e) {
         console.error('[PLAN COMMISSION] error:', e);
         return res.status(500).json({ ok:false, message:'plan-commission-failed' });
     }
 });
-    /* =========================================================
+/* =========================================================
    绑定邀请人
 ========================================================= */
 app.post('/api/bind-inviter', async (req,res)=>{
