@@ -1161,6 +1161,76 @@ app.get('/api/user/login-password', async (req, res) => {
   }
 });
 
+// Direct wallet contact binding (no OTP). Requires the current wallet password.
+// Writes both user data and the profile node consumed by the admin dashboard.
+app.get('/api/user/contact-profile', async (req, res) => {
+  try {
+    const uid = String(req.query.uid || '').trim();
+    if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid-uid' });
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const snap = await db.ref(`profiles/${uid}/profile`).once('value');
+    const profile = snap.val() || {};
+    const phone = String(profile.phone || '');
+    const email = String(profile.email || '');
+    const digits = phone.replace(/\D/g, '');
+    const at = email.indexOf('@');
+    const emailMasked = at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : '';
+    const phoneMasked = digits ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : digits.slice(0, 2) + '****') : '';
+    return res.json({ ok:true, profile:{ phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email } });
+  } catch (e) {
+    console.error('/api/user/contact-profile GET error', e);
+    return res.status(500).json({ ok:false, error:'contact-profile-read-failed' });
+  }
+});
+
+app.post('/api/user/contact-profile', async (req, res) => {
+  try {
+    const uid = String(req.body && req.body.uid || '').trim();
+    const field = String(req.body && req.body.field || '').trim();
+    const value = String(req.body && req.body.value || '').trim();
+    const password = String(req.body && req.body.password || '');
+    if (!isSafeUid(uid) || !['phone','email'].includes(field) || password.length < 1 || password.length > 256)
+      return res.status(400).json({ ok:false, error:'invalid-request' });
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    if (field === 'email' && value && (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)))
+      return res.status(400).json({ ok:false, error:'invalid-email' });
+    if (field === 'phone' && value && (value.length > 24 || !/^\+?[0-9 ()-]{6,24}$/.test(value)))
+      return res.status(400).json({ ok:false, error:'invalid-phone' });
+    const userRef = db.ref(`users/${uid}`);
+    const userSnap = await userRef.once('value');
+    if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
+    const user = userSnap.val() || {};
+    let passwordOk = false;
+    if (user.passwordHash) {
+      try { passwordOk = await bcrypt.compare(password, String(user.passwordHash)); } catch (_) {}
+    }
+    if (!passwordOk && user.settings && user.settings.loginPassword) {
+      const saved = String(user.settings.loginPassword);
+      const a = Buffer.from(password), b = Buffer.from(saved);
+      passwordOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+    if (!passwordOk) return res.status(401).json({ ok:false, error:'incorrect-wallet-password' });
+    const updates = {};
+    updates[`profiles/${uid}/profile/${field}`] = value || null;
+    updates[`users/${uid}/${field}`] = value || null;
+    updates[`users/${uid}/contact${field.charAt(0).toUpperCase()+field.slice(1)}`] = value || null;
+    updates[`users/${uid}/contactUpdatedAt`] = Date.now();
+    await db.ref().update(updates);
+    const latest = await db.ref(`profiles/${uid}/profile`).once('value');
+    const profile = latest.val() || {};
+    const phone = String(profile.phone || '');
+    const email = String(profile.email || '');
+    const digits = phone.replace(/\D/g, '');
+    const at = email.indexOf('@');
+    const emailMasked = at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : '';
+    const phoneMasked = digits ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : digits.slice(0, 2) + '****') : '';
+    return res.json({ ok:true, profile:{ phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email } });
+  } catch (e) {
+    console.error('/api/user/contact-profile POST error', e);
+    return res.status(500).json({ ok:false, error:'contact-profile-save-failed' });
+  }
+});
+
 // 同步浏览器信息和IP（供页眉上报）
 app.post('/api/user/sync-info', async (req, res) => {
   try {
