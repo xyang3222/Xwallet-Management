@@ -1354,13 +1354,10 @@ app.post('/api/user/email-bind/request', async (req, res) => {
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     const uid = String(req.body && req.body.uid || '').trim();
     const email = xwNormalizeEmail(req.body && req.body.email);
-    const password = String(req.body && req.body.password || '');
-    if (!isSafeUid(uid) || !password) return res.status(400).json({ ok:false, error:'invalid-request' });
+    if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid-request' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ ok:false, error:'invalid-email-address' });
     const userSnap = await db.ref(`users/${uid}`).once('value');
     if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
-    if (!await verifyWalletLoginPassword(userSnap.val() || {}, password))
-      return res.status(403).json({ ok:false, error:'wallet-password-incorrect' });
     const owner = await xwFindUidByEmail(email);
     if (owner && owner !== uid) return res.status(409).json({ ok:false, error:'email-already-linked' });
     await xwCreateEmailChallenge(email, 'bind', uid);
@@ -1431,12 +1428,9 @@ app.post('/api/user/telegram-bind', async (req, res) => {
   try {
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     const uid = String(req.body && req.body.uid || '').trim();
-    const password = String(req.body && req.body.password || '');
-    if (!isSafeUid(uid) || !password) return res.status(400).json({ ok:false, error:'invalid-request' });
+    if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid-request' });
     const userSnap = await db.ref(`users/${uid}`).once('value');
     if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
-    if (!await verifyWalletLoginPassword(userSnap.val() || {}, password))
-      return res.status(403).json({ ok:false, error:'wallet-password-incorrect' });
     const telegram = xwVerifyTelegramAuth(req.body && req.body.telegram || {});
     const indexRef = db.ref(`authIndexes/telegram/${telegram.id}`);
     const existing = await indexRef.once('value');
