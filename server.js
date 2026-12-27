@@ -653,14 +653,6 @@ async function queryOrdersForUser(type, uid){
   return Array.from(found.values());
 }
 
-// Only approved/settled Buy/Sell orders create or consume Trade holdings.
-// Pending/processing orders are visible in history but are NOT spendable assets.
-function isSettledTradeOrder(order){
-  if(!order || typeof order !== 'object') return false;
-  const status=String(order.status||'').trim().toLowerCase();
-  return ['success','approved','pass','通过','completed','complete','settled','filled','paid'].includes(status);
-}
-
 async function calcPortfolio(uid){
   const port = {};
   const [buysellOrders, swapOrders, transferSnap] = await Promise.all([
@@ -669,7 +661,6 @@ async function calcPortfolio(uid){
     db.ref(`users/${uid}/internalTransfers`).once('value')
   ]);
   for(const o of buysellOrders){
-    if(!isSettledTradeOrder(o)) continue;
     const coin = String(o.coin || '').toUpperCase();
     const qty = Number(o.coinQty || o.qty || o.quantity || 0);
     const isBuy = String(o.side || o.tradeType || o.type || '').toLowerCase() === 'buy';
@@ -1031,13 +1022,26 @@ app.post('/api/internal-transfer', async(req,res)=>{
     }else{
       senderLockRef=db.ref(`users/${senderUid}/internalTransferLocks/${coin}`);lockToken=uuidv4();
       const lock=await senderLockRef.transaction(current=>{if(current&&Number(current.expiresAt||0)>Date.now())return;return{token:lockToken,expiresAt:Date.now()+30000}});if(!lock.committed)throw new Error('Another transfer for this asset is being processed. Please retry shortly.');
-      const pf=await calcPortfolio(senderUid),available=Number(pf[coin]||0);if(available+1e-10<totalDebit)throw new Error(`Insufficient ${coin} balance including transfer fee`);
+      // Re-read the server-calculated Trade holdings while the per-asset lock is held.
+      // Never trust the amount/asset list sent by the browser for non-USDT transfers.
+      const portfolio = await calcPortfolio(senderUid);
+      const available = Number(portfolio[coin] || 0);
+      if (!Number.isFinite(available) || available <= 0 || available + 1e-10 < totalDebit) {
+        throw new Error(`Insufficient ${coin} holdings`);
+      }
     }
-    const ts=Date.now(),record={orderId:transferId,transferId,requestId,fromUid:senderUid,toUid:receiverUid,coin,asset:coin,currency:coin,amount:Number(amount.toFixed(8)),amountCoin:Number(amount.toFixed(8)),fee,feeCoin:fee,totalDebit,totalDebitCoin:totalDebit,feeRate,usdValue:Number(usdValue.toFixed(2)),status:'success',timestamp:ts,createdAt:ts};
+    const ts=Date.now(),record={orderId:transferId,transferId,requestId,fromUid:senderUid,toUid:receiverUid,coin,amount:Number(amount.toFixed(8)),fee,totalDebit,feeRate,usdValue:Number(usdValue.toFixed(2)),status:'success',timestamp:ts,createdAt:ts};
     const updates={};updates[`orders/transfers/${transferId}`]=record;updates[`users/${senderUid}/internalTransfers/${transferId}`]={...record,direction:'sent'};updates[`users/${receiverUid}/internalTransfers/${transferId}`]={...record,direction:'received'};updates[`internal_transfer_requests/${requestId}`]={status:'success',fromUid:senderUid,toUid:receiverUid,coin,amount,transferId,updatedAt:Date.now(),result:{transferId,coin,amount:record.amount,fee,totalDebit,status:'success'}};
     try{await db.ref().update(updates)}catch(writeError){if(creditApplied)await receiverBalanceRef.transaction(v=>Number(((Number(v)||0)-amount).toFixed(8)));if(debitApplied)await senderBalanceRef.transaction(v=>Number(((Number(v)||0)+totalDebit).toFixed(8)));debitApplied=false;creditApplied=false;throw writeError}
     broadcastSSE({type:'internal-transfer',userId:senderUid,order:record,direction:'sent'});broadcastSSE({type:'internal-transfer',userId:receiverUid,order:record,direction:'received'});
-    if(coin==='USDT'){broadcastSSE({type:'balance',userId:senderUid,balance:Number((Number((await senderBalanceRef.once('value')).val())||0).toFixed(8)),source:'internal-transfer'});broadcastSSE({type:'balance',userId:receiverUid,balance:Number((Number((await receiverBalanceRef.once('value')).val())||0).toFixed(8)),source:'internal-transfer'});}
+    if(coin==='USDT'){
+      broadcastSSE({type:'balance',userId:senderUid,balance:Number((Number((await senderBalanceRef.once('value')).val())||0).toFixed(8)),source:'internal-transfer'});
+      broadcastSSE({type:'balance',userId:receiverUid,balance:Number((Number((await receiverBalanceRef.once('value')).val())||0).toFixed(8)),source:'internal-transfer'});
+    }else{
+      const [senderPortfolio,receiverPortfolio]=await Promise.all([calcPortfolio(senderUid),calcPortfolio(receiverUid)]);
+      broadcastSSE({type:'balance',userId:senderUid,portfolio:senderPortfolio,source:'internal-transfer'});
+      broadcastSSE({type:'balance',userId:receiverUid,portfolio:receiverPortfolio,source:'internal-transfer'});
+    }
     return res.json({ok:true,transferId,coin,amount:record.amount,fee,totalDebit,feeRate,usdValue:record.usdValue});
   }catch(e){
     if(creditApplied&&receiverBalanceRef){try{await receiverBalanceRef.transaction(v=>Number(((Number(v)||0)-amount).toFixed(8)))}catch(x){console.error('[internal-transfer] receiver rollback failed',x.message)}}
@@ -1074,7 +1078,6 @@ app.get('/api/sync/:uid', async (req, res) => {
         order.orderType = type;
         if(type === 'buysell'){
           order.type = order.type || order.side || order.tradeType || 'buy';
-          if(!isSettledTradeOrder(order)) continue;
           const coin = order.coin || '';
           const coinQty = Number(order.coinQty || order.qty || order.quantity || 0);
           const isBuy = String(order.side || order.tradeType || order.type || '').toLowerCase() === 'buy';
