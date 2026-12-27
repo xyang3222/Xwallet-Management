@@ -1199,6 +1199,274 @@ app.get('/api/user/login-password', async (req, res) => {
   }
 });
 
+
+// ================= X-WALLET verified Email + Telegram authentication =================
+// These challenges are intentionally short-lived and memory-only. Secrets stay on the backend.
+const xwEmailChallenges = new Map();
+const XW_EMAIL_OTP_TTL = 10 * 60 * 1000;
+const XW_EMAIL_RESEND_WAIT = 60 * 1000;
+
+function xwNormalizeEmail(value) {
+  return String(value || '').trim().toLowerCase();
+}
+function xwEmailIndexKey(email) {
+  return crypto.createHash('sha256').update(xwNormalizeEmail(email)).digest('hex');
+}
+function xwSafeEqualHex(a, b) {
+  try {
+    const aa = Buffer.from(String(a || ''), 'hex');
+    const bb = Buffer.from(String(b || ''), 'hex');
+    return aa.length === bb.length && aa.length > 0 && crypto.timingSafeEqual(aa, bb);
+  } catch (_) { return false; }
+}
+function xwIssueAuthSession(uid, method) {
+  const secret = String(process.env.AUTH_SESSION_SECRET || '');
+  if (secret.length < 32) throw new Error('AUTH_SESSION_SECRET must contain at least 32 characters');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = Buffer.from(JSON.stringify({ uid, method, iat: nowSec, exp: nowSec + 12 * 60 * 60 })).toString('base64url');
+  const signature = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  return payload + '.' + signature;
+}
+async function xwFindUidByEmail(email) {
+  if (!db) return null;
+  const key = xwEmailIndexKey(email);
+  const indexSnap = await db.ref(`authIndexes/email/${key}`).once('value');
+  if (indexSnap.exists()) return String(indexSnap.val() || '');
+  // Compatibility lookup for existing records which pre-date the verified-email index.
+  const snap = await db.ref('users').orderByChild('email').equalTo(email).limitToFirst(3).once('value');
+  if (snap.exists()) {
+    const entries = Object.entries(snap.val() || {});
+    if (entries.length === 1) return entries[0][0];
+  }
+  // Legacy installations may have stored contact email under nested profile/contact fields.
+  const usersSnap = await db.ref('users').once('value');
+  const matches = [];
+  if (usersSnap.exists()) {
+    Object.entries(usersSnap.val() || {}).forEach(([uid, user]) => {
+      const u = user || {}, p = u.profile || {};
+      const candidates = [u.email, u.contactEmail, p.email].map(xwNormalizeEmail).filter(Boolean);
+      if (candidates.includes(email)) matches.push(uid);
+    });
+  }
+  if (matches.length === 1) return matches[0];
+  return null;
+}
+function xwVerifyTelegramAuth(data) {
+  const token = String(process.env.TELEGRAM_LOGIN_BOT_TOKEN || '');
+  if (!token) throw new Error('telegram-login-not-configured');
+  const suppliedHash = String(data && data.hash || '').toLowerCase();
+  const authDate = Number(data && data.auth_date);
+  const telegramId = String(data && data.id || '');
+  if (!/^\d{5,20}$/.test(telegramId) || !/^[a-f0-9]{64}$/.test(suppliedHash) ||
+      !Number.isFinite(authDate) || Math.abs(Math.floor(Date.now()/1000) - authDate) > 300) {
+    throw new Error('telegram-auth-data-expired-or-invalid');
+  }
+  const checkString = Object.keys(data).filter(k => k !== 'hash' && data[k] !== undefined && data[k] !== null)
+    .sort().map(k => `${k}=${data[k]}`).join('\n');
+  const secretKey = crypto.createHash('sha256').update(token).digest();
+  const expected = crypto.createHmac('sha256', secretKey).update(checkString).digest('hex');
+  if (!xwSafeEqualHex(expected, suppliedHash)) throw new Error('telegram-auth-signature-invalid');
+  return {
+    id: telegramId,
+    username: String(data.username || ''),
+    firstName: String(data.first_name || ''),
+    lastName: String(data.last_name || ''),
+    photoUrl: String(data.photo_url || ''),
+    authDate
+  };
+}
+async function xwSendEmailCode(email, code) {
+  const apiKey = String(process.env.RESEND_API_KEY || '');
+  const from = String(process.env.EMAIL_FROM || '');
+  if (!apiKey || !from) throw new Error('email-service-not-configured');
+  const response = await axios.post('https://api.resend.com/emails', {
+    from,
+    to: [email],
+    subject: 'Your X-WALLET verification code',
+    html: `<div style="font-family:Arial,sans-serif;background:#08152b;color:#edf5ff;padding:28px;border-radius:14px"><h2>X-WALLET</h2><p>Your verification code is:</p><div style="font-size:32px;font-weight:800;letter-spacing:8px;padding:16px 0">${code}</div><p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p></div>`
+  }, { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 15000 });
+  if (response.status < 200 || response.status >= 300) throw new Error('email-send-failed');
+}
+async function xwCreateEmailChallenge(email, purpose, uid) {
+  const normalized = xwNormalizeEmail(email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) || normalized.length > 254)
+    throw new Error('invalid-email-address');
+  const key = `${purpose}:${normalized}`;
+  const previous = xwEmailChallenges.get(key);
+  if (previous && Date.now() - previous.createdAt < XW_EMAIL_RESEND_WAIT)
+    throw new Error('please-wait-before-resending');
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const secret = String(process.env.AUTH_SESSION_SECRET || '');
+  if (secret.length < 32) throw new Error('AUTH_SESSION_SECRET must contain at least 32 characters');
+  const codeHash = crypto.createHmac('sha256', secret).update(`${key}:${code}`).digest('hex');
+  await xwSendEmailCode(normalized, code);
+  xwEmailChallenges.set(key, { codeHash, uid: uid || '', createdAt: Date.now(), expiresAt: Date.now() + XW_EMAIL_OTP_TTL, attempts: 0 });
+}
+app.get('/api/auth/config', (_req, res) => {
+  return res.json({ ok: true, telegramBotUsername: String(process.env.TELEGRAM_LOGIN_BOT_USERNAME || '').replace(/^@/, '') });
+});
+app.post('/api/auth/email/request', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const email = xwNormalizeEmail(req.body && req.body.email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ ok:false, error:'invalid-email-address' });
+    const uid = await xwFindUidByEmail(email);
+    if (!uid) return res.status(404).json({ ok:false, error:'email-not-linked-to-wallet' });
+    const userSnap = await db.ref(`users/${uid}`).once('value');
+    const user = userSnap.val() || {};
+    const verified = !!(user.auth && user.auth.email && user.auth.email.verifiedAt) ||
+      !!user.emailVerifiedAt || !!(await db.ref(`authIndexes/email/${xwEmailIndexKey(email)}`).once('value')).exists();
+    if (!verified) return res.status(403).json({ ok:false, error:'email-not-verified-bind-again' });
+    await xwCreateEmailChallenge(email, 'login', uid);
+    return res.json({ ok:true, message:'verification-code-sent' });
+  } catch (e) {
+    const status = e.message === 'please-wait-before-resending' ? 429 : (e.message === 'email-service-not-configured' || e.message.includes('AUTH_SESSION_SECRET') ? 503 : 400);
+    console.error('[XW email login request]', e.message);
+    return res.status(status).json({ ok:false, error:e.message || 'email-code-send-failed' });
+  }
+});
+app.post('/api/auth/email/verify', async (req, res) => {
+  try {
+    const email = xwNormalizeEmail(req.body && req.body.email);
+    const code = String(req.body && req.body.code || '').trim();
+    const key = `login:${email}`;
+    const challenge = xwEmailChallenges.get(key);
+    if (!challenge || Date.now() > challenge.expiresAt) {
+      xwEmailChallenges.delete(key);
+      return res.status(400).json({ ok:false, error:'code-expired-request-another' });
+    }
+    challenge.attempts++;
+    const hash = crypto.createHmac('sha256', String(process.env.AUTH_SESSION_SECRET || '')).update(`${key}:${code}`).digest('hex');
+    if (challenge.attempts > 5 || !xwSafeEqualHex(challenge.codeHash, hash)) {
+      if (challenge.attempts >= 5) xwEmailChallenges.delete(key);
+      return res.status(400).json({ ok:false, error:'invalid-verification-code' });
+    }
+    xwEmailChallenges.delete(key);
+    const sessionToken = xwIssueAuthSession(challenge.uid, 'email');
+    return res.json({ ok:true, uid:challenge.uid, sessionToken, method:'email' });
+  } catch (e) {
+    console.error('[XW email login verify]', e.message);
+    return res.status(500).json({ ok:false, error:'email-login-verification-failed' });
+  }
+});
+app.post('/api/user/email-bind/request', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const uid = String(req.body && req.body.uid || '').trim();
+    const email = xwNormalizeEmail(req.body && req.body.email);
+    const password = String(req.body && req.body.password || '');
+    if (!isSafeUid(uid) || !password) return res.status(400).json({ ok:false, error:'invalid-request' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ ok:false, error:'invalid-email-address' });
+    const userSnap = await db.ref(`users/${uid}`).once('value');
+    if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
+    if (!await verifyWalletLoginPassword(userSnap.val() || {}, password))
+      return res.status(403).json({ ok:false, error:'wallet-password-incorrect' });
+    const owner = await xwFindUidByEmail(email);
+    if (owner && owner !== uid) return res.status(409).json({ ok:false, error:'email-already-linked' });
+    await xwCreateEmailChallenge(email, 'bind', uid);
+    return res.json({ ok:true, message:'verification-code-sent' });
+  } catch (e) {
+    const status = e.message === 'please-wait-before-resending' ? 429 : (e.message === 'email-service-not-configured' || e.message.includes('AUTH_SESSION_SECRET') ? 503 : 400);
+    console.error('[XW email bind request]', e.message);
+    return res.status(status).json({ ok:false, error:e.message || 'email-bind-code-send-failed' });
+  }
+});
+app.post('/api/user/email-bind/verify', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const uid = String(req.body && req.body.uid || '').trim();
+    const email = xwNormalizeEmail(req.body && req.body.email);
+    const code = String(req.body && req.body.code || '').trim();
+    if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid-uid' });
+    const key = `bind:${email}`;
+    const challenge = xwEmailChallenges.get(key);
+    if (!challenge || challenge.uid !== uid || Date.now() > challenge.expiresAt) {
+      xwEmailChallenges.delete(key);
+      return res.status(400).json({ ok:false, error:'code-expired-request-another' });
+    }
+    challenge.attempts++;
+    const hash = crypto.createHmac('sha256', String(process.env.AUTH_SESSION_SECRET || '')).update(`${key}:${code}`).digest('hex');
+    if (challenge.attempts > 5 || !xwSafeEqualHex(challenge.codeHash, hash)) {
+      if (challenge.attempts >= 5) xwEmailChallenges.delete(key);
+      return res.status(400).json({ ok:false, error:'invalid-verification-code' });
+    }
+    const owner = await xwFindUidByEmail(email);
+    if (owner && owner !== uid) return res.status(409).json({ ok:false, error:'email-already-linked' });
+    const existingUserSnap = await db.ref(`users/${uid}`).once('value');
+    const existingEmail = xwNormalizeEmail((existingUserSnap.val() || {}).email || (existingUserSnap.val() || {}).contactEmail || '');
+    xwEmailChallenges.delete(key);
+    const stamp = Date.now();
+    const updates = {};
+    if (existingEmail && existingEmail !== email) updates[`authIndexes/email/${xwEmailIndexKey(existingEmail)}`] = null;
+    updates[`authIndexes/email/${xwEmailIndexKey(email)}`] = uid;
+    updates[`users/${uid}/email`] = email;
+    updates[`users/${uid}/contactEmail`] = email;
+    updates[`users/${uid}/emailVerifiedAt`] = stamp;
+    updates[`users/${uid}/auth/email`] = { email, verifiedAt: stamp };
+    updates[`profiles/${uid}/profile/email`] = email;
+    updates[`profiles/${uid}/profile/emailVerifiedAt`] = stamp;
+    await db.ref().update(updates);
+    return res.json({ ok:true, profile:{ emailMasked: email.replace(/^(.{1,3}).*(@.*)$/, '$1***$2'), emailBound:true, emailVerified:true } });
+  } catch (e) {
+    console.error('[XW email bind verify]', e.message);
+    return res.status(500).json({ ok:false, error:'email-bind-verification-failed' });
+  }
+});
+app.post('/api/auth/telegram', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const telegram = xwVerifyTelegramAuth(req.body && req.body.telegram || req.body || {});
+    const indexSnap = await db.ref(`authIndexes/telegram/${telegram.id}`).once('value');
+    if (!indexSnap.exists()) return res.status(404).json({ ok:false, error:'telegram-not-linked-to-wallet' });
+    const uid = String(indexSnap.val() || '');
+    if (!isSafeUid(uid)) return res.status(404).json({ ok:false, error:'telegram-not-linked-to-wallet' });
+    const sessionToken = xwIssueAuthSession(uid, 'telegram');
+    return res.json({ ok:true, uid, sessionToken, method:'telegram' });
+  } catch (e) {
+    console.error('[XW telegram login]', e.message);
+    return res.status(e.message === 'telegram-login-not-configured' ? 503 : 401).json({ ok:false, error:e.message || 'telegram-login-failed' });
+  }
+});
+app.post('/api/user/telegram-bind', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const uid = String(req.body && req.body.uid || '').trim();
+    const password = String(req.body && req.body.password || '');
+    if (!isSafeUid(uid) || !password) return res.status(400).json({ ok:false, error:'invalid-request' });
+    const userSnap = await db.ref(`users/${uid}`).once('value');
+    if (!userSnap.exists()) return res.status(404).json({ ok:false, error:'user-not-found' });
+    if (!await verifyWalletLoginPassword(userSnap.val() || {}, password))
+      return res.status(403).json({ ok:false, error:'wallet-password-incorrect' });
+    const telegram = xwVerifyTelegramAuth(req.body && req.body.telegram || {});
+    const indexRef = db.ref(`authIndexes/telegram/${telegram.id}`);
+    const existing = await indexRef.once('value');
+    if (existing.exists() && String(existing.val()) !== uid)
+      return res.status(409).json({ ok:false, error:'telegram-already-linked' });
+    const stamp = Date.now();
+    const oldTelegramId = String((((userSnap.val() || {}).auth || {}).telegram || {}).id || '');
+    const display = telegram.username ? '@' + telegram.username : [telegram.firstName, telegram.lastName].filter(Boolean).join(' ') || telegram.id;
+    const telegramRecord = {
+      id: telegram.id, username: telegram.username, firstName: telegram.firstName,
+      lastName: telegram.lastName, photoUrl: telegram.photoUrl, verifiedAt: stamp
+    };
+    const updates = {};
+    if (oldTelegramId && oldTelegramId !== telegram.id) updates[`authIndexes/telegram/${oldTelegramId}`] = null;
+    updates[`authIndexes/telegram/${telegram.id}`] = uid;
+    updates[`users/${uid}/telegram`] = display;
+    updates[`users/${uid}/auth/telegram`] = telegramRecord;
+    updates[`users/${uid}/telegramBoundAt`] = stamp;
+    updates[`profiles/${uid}/profile/telegram`] = display;
+    updates[`profiles/${uid}/profile/telegramUserId`] = telegram.id;
+    updates[`profiles/${uid}/profile/telegramBindingStatus`] = 'Verified';
+    await db.ref().update(updates);
+    return res.json({ ok:true, profile:{ telegramBound:true, telegramUserId:telegram.id, telegramUsername:telegram.username, telegramDisplay:display } });
+  } catch (e) {
+    console.error('[XW telegram bind]', e.message);
+    return res.status(e.message === 'telegram-login-not-configured' ? 503 : 401).json({ ok:false, error:e.message || 'telegram-bind-failed' });
+  }
+});
+
+
 // Direct wallet contact binding (no OTP). Requires the current wallet password.
 // Writes both user data and the profile node consumed by the admin dashboard.
 app.get('/api/user/contact-profile', async (req, res) => {
@@ -1219,7 +1487,16 @@ app.get('/api/user/contact-profile', async (req, res) => {
     const at = email.indexOf('@');
     const emailMasked = email ? (at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : (email.slice(0, 3) + '***')) : '';
     const phoneMasked = phone ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : (digits ? digits.slice(0, 2) + '****' : phone.slice(0, 3) + '***')) : '';
-    return res.json({ ok:true, profile:{ phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email } });
+    const auth = user.auth || {};
+    const tg = auth.telegram || {};
+    const emailAuth = auth.email || {};
+    return res.json({ ok:true, profile:{
+      phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email,
+      emailVerified:!!(emailAuth.verifiedAt || user.emailVerifiedAt),
+      telegramBound:!!tg.id, telegramUserId:String(tg.id || ''),
+      telegramUsername:String(tg.username || ''), telegramDisplay:String(user.telegram || ''),
+      telegramBindingStatus:tg.id ? 'Verified' : 'Not Bound'
+    } });
   } catch (e) {
     console.error('/api/user/contact-profile GET error', e);
     return res.status(500).json({ ok:false, error:'contact-profile-read-failed' });
@@ -1230,7 +1507,7 @@ app.post('/api/user/contact-profile', async (req, res) => {
     const uid = String(req.body && req.body.uid || '').trim();
     const field = String(req.body && req.body.field || '').trim();
     const value = String(req.body && req.body.value || '').trim();
-    if (!isSafeUid(uid) || !['phone','email'].includes(field))
+    if (!isSafeUid(uid) || field !== 'phone')
       return res.status(400).json({ ok:false, error:'invalid-request' });
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     // Contact fields are intentionally free-form: no country-code or provider-specific format requirement.
@@ -1264,7 +1541,16 @@ app.post('/api/user/contact-profile', async (req, res) => {
     const at = email.indexOf('@');
     const emailMasked = email ? (at > 0 ? (email.slice(0, Math.min(3, at)) + '***' + email.slice(at)) : (email.slice(0, 3) + '***')) : '';
     const phoneMasked = phone ? (digits.length > 6 ? digits.slice(0, 3) + '****' + digits.slice(-4) : (digits ? digits.slice(0, 2) + '****' : phone.slice(0, 3) + '***')) : '';
-    return res.json({ ok:true, profile:{ phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email } });
+    const latestAuth = latestUser.auth || {};
+    const latestTelegram = latestAuth.telegram || {};
+    const latestEmailAuth = latestAuth.email || {};
+    return res.json({ ok:true, profile:{
+      phoneMasked, emailMasked, phoneBound:!!phone, emailBound:!!email,
+      emailVerified:!!(latestEmailAuth.verifiedAt || latestUser.emailVerifiedAt),
+      telegramBound:!!latestTelegram.id, telegramUserId:String(latestTelegram.id || ''),
+      telegramUsername:String(latestTelegram.username || ''), telegramDisplay:String(latestUser.telegram || ''),
+      telegramBindingStatus:latestTelegram.id ? 'Verified' : 'Not Bound'
+    } });
   } catch (e) {
     console.error('/api/user/contact-profile POST error', e);
     return res.status(500).json({ ok:false, error:'contact-profile-save-failed' });
@@ -4953,7 +5239,18 @@ app.get('/api/profiles/:uid', async (req, res) => {
     const uid = req.params.uid;
     const snap = await db.ref(`profiles/${uid}`).once('value');
     const data = snap.exists() ? snap.val() : {};
-    return res.json({ ok: true, profile: data.profile || {}, avatar: data.avatar || '' });
+    const userSnap = await db.ref(`users/${uid}`).once('value');
+    const user = userSnap.val() || {};
+    const userAuth = user.auth || {};
+    const tg = userAuth.telegram || {};
+    const emailAuth = userAuth.email || {};
+    const profile = Object.assign({}, data.profile || {}, {
+      telegramUserId: String(tg.id || data.profile?.telegramUserId || ''),
+      telegramUsername: String(tg.username || ''),
+      telegramBindingStatus: tg.id ? 'Verified' : 'Not Bound',
+      emailVerificationStatus: (emailAuth.verifiedAt || user.emailVerifiedAt) ? 'Verified' : 'Not Verified'
+    });
+    return res.json({ ok: true, profile, avatar: data.avatar || '' });
   } catch (e) {
     console.error('get profile error', e);
     return res.status(500).json({ ok: false, error: 'internal error' });

@@ -1584,6 +1584,9 @@ body[data-theme="eyecare"] .theme-dropdown .theme-menu .theme-opt:hover{backgrou
           <h3>账号信息</h3>
           <div class="profile-row"><span class="label">邮箱</span><span class="value" id="p-email">--</span><button class="edit-btn" id="eb-email" onclick="editProfileField('email')">修改</button></div>
           <div class="profile-row"><span class="label">Telegram</span><span class="value" id="p-telegram">--</span><button class="edit-btn" id="eb-telegram" onclick="editProfileField('telegram')">修改</button></div>
+          <div class="profile-row"><span class="label">Telegram User ID</span><span class="value" id="p-telegram-user-id">--</span></div>
+          <div class="profile-row"><span class="label">Telegram Binding Status</span><span class="value" id="p-telegram-binding-status">Not Bound</span></div>
+          <div class="profile-row"><span class="label">Email Verification Status</span><span class="value" id="p-email-verification-status">Not Verified</span></div>
           <div class="profile-row"><span class="label">X (Twitter)</span><span class="value" id="p-twitter">--</span><button class="edit-btn" id="eb-twitter" onclick="editProfileField('twitter')">修改</button></div>
           <div class="profile-row"><span class="label">Instagram</span><span class="value" id="p-instagram">--</span><button class="edit-btn" id="eb-instagram" onclick="editProfileField('instagram')">修改</button></div>
           <div class="profile-row"><span class="label">WhatsApp</span><span class="value" id="p-whatsapp">--</span><button class="edit-btn" id="eb-whatsapp" onclick="editProfileField('whatsapp')">修改</button></div>
@@ -4718,6 +4721,14 @@ async function openProfile(uid) {
     }
   });
   
+  // Verified login identity metadata is read-only and comes from the canonical user record.
+  const tgIdEl = document.getElementById('p-telegram-user-id');
+  const tgStatusEl = document.getElementById('p-telegram-binding-status');
+  const emailStatusEl = document.getElementById('p-email-verification-status');
+  if (tgIdEl) tgIdEl.textContent = profile.telegramUserId || '--';
+  if (tgStatusEl) tgStatusEl.textContent = profile.telegramBindingStatus || 'Not Bound';
+  if (emailStatusEl) emailStatusEl.textContent = profile.emailVerificationStatus || 'Not Verified';
+
   // 会员概览数据加载
   try {
     const memberResp = await fetch(`/api/admin/member-overview/${encodeURIComponent(uid)}`, { headers: authHeaders() });
