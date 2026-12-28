@@ -653,6 +653,45 @@ async function queryOrdersForUser(type, uid){
   return Array.from(found.values());
 }
 
+// Build a complete, user-scoped snapshot while excluding credentials and secrets.
+function sanitizeXwRecoveryValue(value, depth=0){
+  if(depth>12||value===null||value===undefined)return value===undefined?null:value;
+  if(Array.isArray(value))return value.slice(0,50000).map(v=>sanitizeXwRecoveryValue(v,depth+1));
+  if(typeof value!=='object')return value;
+  const blocked=/(?:password|passwd|secret|token|otp|recoveryhash|privatekey|mnemonic|seedphrase|deviceSessions|sessionToken|apiKey|authCredential|twoFactorSecret)/i;
+  const out={};
+  for(const [key,val] of Object.entries(value)){
+    if(blocked.test(key))continue;
+    out[key]=sanitizeXwRecoveryValue(val,depth+1);
+  }
+  return out;
+}
+async function buildXwAccountSnapshot(uid){
+  const userSnap=await db.ref(`users/${uid}`).once('value');
+  if(!userSnap.exists())return null;
+  const rawUser=userSnap.val()||{};
+  const types=['recharge','withdraw','buysell','swap','plan','loans'];
+  const results=await Promise.all(types.map(type=>queryOrdersForUser(type,uid)));
+  const orders={recharge:[],withdraw:[],buysell:[],swap:[],plan:[],loans:[],transfers:[]};
+  types.forEach((type,index)=>{orders[type]=sanitizeXwRecoveryValue(sortByTimeDesc(results[index]||[]))||[];});
+  const transferRaw=rawUser.internalTransfers||{};
+  orders.transfers=Object.values(transferRaw).filter(Boolean).sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
+  const portfolio=await calcPortfolio(uid);
+  const [profileSnap,referralSnap,commissionSnap]=await Promise.all([
+    db.ref(`profiles/${uid}`).once('value'),
+    db.ref(`referrals/${uid}`).once('value'),
+    db.ref(`commission_logs/${uid}`).once('value')
+  ]);
+  const safeUser=sanitizeXwRecoveryValue(rawUser)||{};
+  const relatedData={
+    profile:sanitizeXwRecoveryValue(profileSnap.val()||{}),
+    referrals:sanitizeXwRecoveryValue(referralSnap.val()||{}),
+    commissionLogs:sanitizeXwRecoveryValue(commissionSnap.val()||{})
+  };
+  const balance=safeNumber(rawUser.balance,0);
+  return {ok:true,uid,userExists:true,balance,portfolio,orders,settings:safeUser.settings||{},userData:safeUser,transfers:sanitizeXwRecoveryValue(transferRaw)||{},relatedData,syncedAt:Date.now()};
+}
+
 async function calcPortfolio(uid){
   const port = {};
   const [buysellOrders, swapOrders, transferSnap] = await Promise.all([
@@ -825,165 +864,73 @@ app.post('/api/users/online', async (req,res)=>{
     res.json({ok:false});
   }
 });
-// ===== Recovery phrase backup =====
-app.post('/api/recovery/backup', async (req, res) => {
-  try {
-    if (!db) return res.json({ ok: false, error: 'no-db' });
-    const { userId, phrase } = req.body;
-    if (!userId || !phrase) return res.status(400).json({ ok: false, error: 'missing fields' });
-    if (!isSafeUid(userId)) return res.status(400).json({ ok: false, error: 'invalid uid' });
-
-    const phraseHash = hashPhrase(phrase);
-    await db.ref(`recovery/${phraseHash}`).set({
-      userId,
-      created: now()
-    });
-
+// ===== X-WALLET private account recovery backup =====
+// The browser generates a high-entropy proprietary 12-word recovery phrase.
+// Only its SHA-256 hash reaches this server; the phrase itself is never stored or logged.
+app.post('/api/recovery/snapshot/backup', async (req,res)=>{
+  try{
+    if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const userId=String(req.body&&req.body.userId||'').trim();
+    const phraseHash=String(req.body&&req.body.phraseHash||'').toLowerCase();
+    const password=String(req.body&&req.body.password||'');
+    if(!isSafeUid(userId)||!/^[a-f0-9]{64}$/.test(phraseHash)||!password)return res.status(400).json({ok:false,error:'invalid-recovery-request'});
+    const userSnap=await db.ref(`users/${userId}`).once('value');
+    if(!userSnap.exists())return res.status(404).json({ok:false,error:'account-not-found'});
+    if(!(await verifyWalletLoginPassword(userSnap.val()||{},password)))return res.status(401).json({ok:false,error:'wallet-password-incorrect'});
+    const snapshot=await buildXwAccountSnapshot(userId);
+    if(!snapshot)return res.status(404).json({ok:false,error:'account-not-found'});
+    const encoded=JSON.stringify(snapshot);
+    if(encoded.length>8*1024*1024)return res.status(413).json({ok:false,error:'account-backup-too-large-contact-support'});
+    const created=now();
+    const ref=db.ref(`recovery/${phraseHash}`);
+    const existing=await ref.once('value');
+    if(existing.exists()&&String((existing.val()||{}).userId||'')!==userId)return res.status(409).json({ok:false,error:'recovery-phrase-already-registered'});
+    await ref.set({userId,created,snapshotVersion:2,snapshot});
     await db.ref(`users/${userId}/recoveryHash`).set(phraseHash);
-
-    return res.json({ ok: true });
-  } catch(e) {
-    console.error('recovery backup error', e);
-    return res.status(500).json({ ok: false, error: e.message });
-  }
+    const verify=await ref.once('value');
+    const saved=verify.val()||{};
+    if(saved.userId!==userId||!saved.snapshot||saved.snapshot.uid!==userId)return res.status(503).json({ok:false,error:'backup-write-not-confirmed'});
+    return res.json({ok:true,snapshotVersion:2,recordCounts:Object.fromEntries(Object.entries(snapshot.orders).map(([k,v])=>[k,Array.isArray(v)?v.length:0])),created});
+  }catch(e){console.error('[XW recovery backup] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-backup-failed'});}
 });
 
-// ===== Recovery phrase restore =====
-app.post('/api/recovery/restore', async (req, res) => {
-  try {
-    if (!db) return res.json({ ok: false, error: 'no-db' });
-    const { phrase } = req.body;
-    if (!phrase) return res.status(400).json({ ok: false, error: 'missing phrase' });
-
-    const phraseHash = hashPhrase(phrase);
-    const snap = await db.ref(`recovery/${phraseHash}`).once('value');
-
-    if (!snap.exists()) {
-      return res.json({ ok: false, error: 'phrase not found' });
+app.post('/api/recovery/snapshot/restore',async(req,res)=>{
+  try{
+    if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const phraseHash=String(req.body&&req.body.phraseHash||'').toLowerCase();
+    if(!/^[a-f0-9]{64}$/.test(phraseHash))return res.status(400).json({ok:false,error:'invalid-recovery-phrase'});
+    const snap=await db.ref(`recovery/${phraseHash}`).once('value');
+    if(!snap.exists())return res.status(404).json({ok:false,error:'recovery-phrase-not-found'});
+    const record=snap.val()||{},snapshot=record.snapshot||{};
+    if(!isSafeUid(String(record.userId||''))||snapshot.uid!==record.userId||snapshot.userExists!==true||!snapshot.userData||!snapshot.orders||!snapshot.portfolio){
+      return res.status(409).json({ok:false,error:'recovery-backup-incomplete-contact-support'});
     }
-
-    const data = snap.val();
-    const uid = data.userId;
-
-    const [balSnap, userSnap] = await Promise.all([
-      db.ref(`users/${uid}/balance`).once('value'),
-      db.ref(`users/${uid}`).once('value')
-    ]);
-
-    const balance = safeNumber(balSnap.val(), 0);
-    const userData = userSnap.val() || {};
-
-    return res.json({
-      ok: true,
-      userId: uid,
-      balance,
-      created: userData.created
-    });
-  } catch(e) {
-    console.error('recovery restore error', e);
-    return res.status(500).json({ ok: false, error: e.message });
-  }
+    res.set('Cache-Control','no-store');
+    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,snapshotVersion:Number(record.snapshotVersion||1)});
+  }catch(e){console.error('[XW recovery restore] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-restore-failed'});}
 });
 
-// ===== 全量快照备份（恢复词 → 完整钱包快照） =====
-// 接受 phraseHash（前端已有 SHA256 哈希），汇聚用户全部数据存入 recovery 路径
-app.post('/api/recovery/snapshot/backup', async (req, res) => {
-  try {
-    if (!db) return res.json({ ok: false, error: 'no-db' });
-    const { userId, phraseHash } = req.body;
-    if (!userId || !phraseHash) return res.status(400).json({ ok: false, error: 'missing fields' });
-    if (!isSafeUid(userId)) return res.status(400).json({ ok: false, error: 'invalid uid' });
-
-    // 1. 保存 uid → hash 映射
-    await db.ref(`recovery/${phraseHash}`).set({
-      userId,
-      created: now()
-    });
-    await db.ref(`users/${userId}/recoveryHash`).set(phraseHash);
-
-    // 2. 读取用户余额
-    const balSnap = await db.ref(`users/${userId}/balance`).once('value');
-    const balance = safeNumber(balSnap.val(), 0);
-
-    // 3. 从 orders/ 路径汇聚用户全部订单 → portfolio
-    const orderTypes = ['recharge', 'withdraw', 'buysell', 'swap', 'plan'];
-    const portfolioMap = {};
-    const allOrders = { recharge: [], withdraw: [], buysell: [], swap: [], plan: [] };
-
-    const snapshots = await Promise.all(
-      orderTypes.map(t => db.ref(`orders/${t}`).once('value'))
-    );
-
-    for (let i = 0; i < orderTypes.length; i++) {
-      const t = orderTypes[i];
-      const snap = snapshots[i];
-      const raw = snap.exists() ? snap.val() : {};
-      const orders = Object.values(raw).filter(o => o.userId === userId || o.user === userId);
-      for (const o of orders) {
-        o.orderType = t;
-        if (t === 'buysell') {
-          o.type = o.side || o.tradeType || o.type || 'buy';
-          const coin = o.coin || '';
-          const coinQty = Number(o.coinQty || o.qty || o.quantity || 0);
-          const isBuy = (String(o.side || o.tradeType || o.type || '').toLowerCase() === 'buy');
-          if (coin && coinQty > 0) {
-            portfolioMap[coin] = (portfolioMap[coin] || 0) + (isBuy ? coinQty : -coinQty);
-          }
-        }
-      }
-      allOrders[t] = sortByTimeDesc(orders);
-    }
-
-    const portfolio = {};
-    for (const [coin, qty] of Object.entries(portfolioMap)) {
-      if (qty > 0.0000001) portfolio[coin] = Number(qty.toFixed(6));
-    }
-
-    // 4. 全量快照写入 recovery/{hash}/snapshot
-    await db.ref(`recovery/${phraseHash}/snapshot`).set({
-      balance,
-      portfolio,
-      orders: allOrders,
-      updatedAt: now()
-    });
-
-    return res.json({ ok: true, balance, coinCount: Object.keys(portfolio).length });
-  } catch(e) {
-    console.error('recovery snapshot backup error', e);
-    return res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
-// ===== 全量快照恢复（恢复词 → 完整钱包数据回传前端） =====
-app.post('/api/recovery/snapshot/restore', async (req, res) => {
-  try {
-    if (!db) return res.json({ ok: false, error: 'no-db' });
-    const { phrase } = req.body;
-    if (!phrase) return res.status(400).json({ ok: false, error: 'missing phrase' });
-
-    const phraseHash = hashPhrase(phrase);
-    const snap = await db.ref(`recovery/${phraseHash}`).once('value');
-
-    if (!snap.exists()) {
-      return res.json({ ok: false, error: 'phrase not found' });
-    }
-
-    const data = snap.val();
-    const uid = data.userId;
-    const snapshot = data.snapshot || {};
-
-    return res.json({
-      ok: true,
-      userId: uid,
-      balance: snapshot.balance || 0,
-      portfolio: snapshot.portfolio || {},
-      orders: snapshot.orders || { recharge: [], withdraw: [], buysell: [], swap: [], plan: [] },
-      updatedAt: snapshot.updatedAt || data.created
-    });
-  } catch(e) {
-    console.error('recovery snapshot restore error', e);
-    return res.status(500).json({ ok: false, error: e.message });
-  }
+// Authenticated desktop snapshot for QR pairing. UID alone is not sufficient:
+// the one-time QR approval must have created this active device session.
+app.get('/api/device-sync/:uid',async(req,res)=>{
+  try{
+    if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const uid=String(req.params.uid||'').trim();
+    const sessionId=String(req.headers['x-xw-device-session']||'');
+    const sessionToken=String(req.headers['x-xw-device-token']||'');
+    if(!isSafeUid(uid)||!/^[a-f0-9]{32}$/i.test(sessionId)||!/^[a-f0-9]{64}$/i.test(sessionToken))return res.status(401).json({ok:false,error:'device-session-required'});
+    const sessionSnap=await db.ref(`users/${uid}/deviceSessions/${sessionId}`).once('value');
+    const session=sessionSnap.val()||{};
+    const suppliedHash=crypto.createHash('sha256').update(sessionToken).digest('hex');
+    const stored=String(session.tokenHash||'');
+    const a=Buffer.from(suppliedHash),b=Buffer.from(stored);
+    if(session.status!=='active'||a.length!==b.length||!a.length||!crypto.timingSafeEqual(a,b))return res.status(401).json({ok:false,error:'device-session-invalid'});
+    await db.ref(`users/${uid}/deviceSessions/${sessionId}/lastSeenAt`).set(Date.now());
+    const snapshot=await buildXwAccountSnapshot(uid);
+    if(!snapshot)return res.status(404).json({ok:false,uid,userExists:false,error:'user-not-found'});
+    res.set('Cache-Control','no-store');
+    return res.json(snapshot);
+  }catch(e){console.error('[XW device sync] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'device-sync-failed'});}
 });
 
 // ===== X-WALLET internal transfer support (same Firebase account ledger) =====
