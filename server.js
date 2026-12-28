@@ -881,38 +881,36 @@ app.post('/api/recovery/snapshot/backup', async (req,res)=>{
     const phraseHash=String(req.body&&req.body.phraseHash||'').toLowerCase();
     const password=String(req.body&&req.body.password||'');
     if(!isSafeUid(userId)||!/^[a-f0-9]{64}$/.test(phraseHash)||!password)return res.status(400).json({ok:false,error:'invalid-recovery-request'});
-    const userRef=db.ref(`users/${userId}`);
-    const userSnap=await userRef.once('value');
+    const userSnap=await db.ref(`users/${userId}`).once('value');
     if(!userSnap.exists())return res.status(404).json({ok:false,error:'account-not-found'});
     if(!(await verifyWalletLoginPassword(userSnap.val()||{},password)))return res.status(401).json({ok:false,error:'wallet-password-incorrect'});
     const snapshot=await buildXwAccountSnapshot(userId);
-    if(!snapshot||snapshot.uid!==userId||snapshot.userExists!==true||!snapshot.userData||!snapshot.orders||!snapshot.portfolio)return res.status(409).json({ok:false,error:'account-backup-incomplete'});
-    if(JSON.stringify(snapshot).length>8*1024*1024)return res.status(413).json({ok:false,error:'account-backup-too-large-contact-support'});
-    const oldHash=String((userSnap.val()||{}).recoveryHash||'').toLowerCase();
-    if(oldHash===phraseHash){
-      const oldRecord=await db.ref(`recovery/${phraseHash}`).once('value');
-      const val=oldRecord.val()||{};
-      if(!oldRecord.exists()||String(val.userId||'')!==userId)return res.status(409).json({ok:false,error:'recovery-index-mismatch'});
-    } else {
-      const target=await db.ref(`recovery/${phraseHash}`).once('value');
-      if(target.exists()&&String((target.val()||{}).userId||'')!==userId)return res.status(409).json({ok:false,error:'recovery-phrase-already-registered'});
-    }
+    if(!snapshot)return res.status(404).json({ok:false,error:'account-not-found'});
+    const encoded=JSON.stringify(snapshot);
+    if(encoded.length>8*1024*1024)return res.status(413).json({ok:false,error:'account-backup-too-large-contact-support'});
     const created=now();
-    const updates={};
-    updates[`recovery/${phraseHash}`]={userId,created,snapshotVersion:3,snapshot};
-    updates[`users/${userId}/recoveryHash`]=phraseHash;
-    if(oldHash&&oldHash!==phraseHash)updates[`recovery/${oldHash}`]=null;
-    // One Firebase multi-location update switches the active phrase and revokes the old index atomically.
-    await db.ref().update(updates);
-    const [verifyUser,verifyNew,verifyOld]=await Promise.all([
-      userRef.once('value'),db.ref(`recovery/${phraseHash}`).once('value'),
-      oldHash&&oldHash!==phraseHash?db.ref(`recovery/${oldHash}`).once('value'):Promise.resolve(null)
-    ]);
-    const saved=verifyNew.val()||{};
-    if(String((verifyUser.val()||{}).recoveryHash||'')!==phraseHash||saved.userId!==userId||!saved.snapshot||saved.snapshot.uid!==userId||(verifyOld&&verifyOld.exists())){
-      return res.status(503).json({ok:false,error:'backup-write-not-confirmed'});
-    }
-    return res.json({ok:true,snapshotVersion:3,oldCredentialRevoked:!!(oldHash&&oldHash!==phraseHash),created});
+    const userRef=db.ref(`users/${userId}`);
+    const oldHashSnap=await userRef.child('recoveryHash').once('value');
+    const oldHash=String(oldHashSnap.val()||'').toLowerCase();
+    const ref=db.ref(`recovery/${phraseHash}`);
+    const existing=await ref.once('value');
+    if(existing.exists()&&String((existing.val()||{}).userId||'')!==userId)return res.status(409).json({ok:false,error:'recovery-phrase-already-registered'});
+    await ref.set({userId,created,snapshotVersion:2,snapshot});
+    const verify=await ref.once('value');
+    const saved=verify.val()||{};
+    if(saved.userId!==userId||!saved.snapshot||saved.snapshot.uid!==userId)return res.status(503).json({ok:false,error:'backup-write-not-confirmed'});
+    // Switch the account pointer only after the new phrase record is confirmed.
+    await userRef.child('recoveryHash').set(phraseHash);
+    // Revoke every prior recovery record for this UID after the new phrase is active.
+    // This also cleans up orphaned older hashes left by previous backup versions.
+    const priorRecords=await db.ref('recovery').orderByChild('userId').equalTo(userId).once('value');
+    const revokeUpdates={};
+    priorRecords.forEach(child=>{
+      if(child.key!==phraseHash) revokeUpdates[`recovery/${child.key}`]=null;
+    });
+    if(oldHash && oldHash!==phraseHash) revokeUpdates[`recovery/${oldHash}`]=null;
+    if(Object.keys(revokeUpdates).length) await db.ref().update(revokeUpdates);
+    return res.json({ok:true,snapshotVersion:2,recordCounts:Object.fromEntries(Object.entries(snapshot.orders).map(([k,v])=>[k,Array.isArray(v)?v.length:0])),created});
   }catch(e){console.error('[XW recovery backup] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-backup-failed'});}
 });
 
@@ -924,25 +922,16 @@ app.post('/api/recovery/snapshot/restore',async(req,res)=>{
     const snap=await db.ref(`recovery/${phraseHash}`).once('value');
     if(!snap.exists())return res.status(404).json({ok:false,error:'recovery-phrase-not-found'});
     const record=snap.val()||{},backupSnapshot=record.snapshot||{};
-    const uid=String(record.userId||'');
-    if(!isSafeUid(uid)||backupSnapshot.uid!==uid||backupSnapshot.userExists!==true||!backupSnapshot.userData||typeof backupSnapshot.userData!=='object'||!backupSnapshot.orders||!backupSnapshot.portfolio)return res.status(409).json({ok:false,error:'recovery-backup-incomplete-contact-support'});
-    const userSnap=await db.ref(`users/${uid}`).once('value');
-    if(!userSnap.exists()||String((userSnap.val()||{}).recoveryHash||'').toLowerCase()!==phraseHash)return res.status(404).json({ok:false,error:'recovery-phrase-revoked-or-not-found'});
-    const snapshot=await buildXwAccountSnapshot(uid);
-    if(!snapshot)return res.status(404).json({ok:false,error:'recovered-account-not-found'});
-    // Issue a real server-validated device session; do not rely on sessionStorage flags.
-    const sessionId=crypto.randomBytes(16).toString('hex');
-    const sessionToken=crypto.randomBytes(32).toString('hex');
-    const createdAt=now();
-    await db.ref(`users/${uid}/deviceSessions/${sessionId}`).set({status:'active',tokenHash:crypto.createHash('sha256').update(sessionToken).digest('hex'),createdAt,lastSeenAt:createdAt,label:'Recovery device',userAgent:String(req.headers['user-agent']||'').slice(0,240)});
-    const sessionCheck=await db.ref(`users/${uid}/deviceSessions/${sessionId}`).once('value');
-    const sessionValue=sessionCheck.val()||{};
-    if(sessionValue.status!=='active'||sessionValue.tokenHash!==crypto.createHash('sha256').update(sessionToken).digest('hex')){
-      await db.ref(`users/${uid}/deviceSessions/${sessionId}`).remove().catch(()=>{});
-      return res.status(503).json({ok:false,error:'recovery-session-not-confirmed'});
+    if(!isSafeUid(String(record.userId||''))||backupSnapshot.uid!==record.userId||backupSnapshot.userExists===false){
+      return res.status(409).json({ok:false,error:'recovery-backup-incomplete-contact-support'});
     }
+    // The phrase authorizes account recovery; Firebase remains the live source of truth.
+    // Older valid backups may not contain every newer snapshot field, so rebuild
+    // the complete current account instead of rejecting them as incomplete.
+    const snapshot=await buildXwAccountSnapshot(String(record.userId));
+    if(!snapshot)return res.status(404).json({ok:false,error:'recovered-account-not-found'});
     res.set('Cache-Control','no-store');
-    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,snapshotVersion:Number(record.snapshotVersion||1),deviceSession:{sessionId,sessionToken}});
+    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,snapshotVersion:Number(record.snapshotVersion||1)});
   }catch(e){console.error('[XW recovery restore] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-restore-failed'});}
 });
 
@@ -1892,7 +1881,6 @@ app.post('/wallet/:uid/credit', async (req, res) => {
     const uid = String(req.params.uid || '').trim();
     const amount = Number(req.body.amount || 0);
     const reason = String(req.body.reason || 'convert');
-    if (reason === 'daily_checkin' || Number(req.body.day) >= 1) return res.status(410).json({ ok:false, error:'use-atomic-checkin-claim' });
 
     if (!isSafeUid(uid))
       return res.status(400).json({ ok:false, error:'invalid uid' });
@@ -6328,76 +6316,15 @@ app.post('/api/user/wallet-profile', async (req,res)=>{
     up[`profiles/${uid}/updatedAt`]=now();await db.ref().update(up);return res.json({ok:true});
   }catch(e){console.error('[wallet-profile POST]',e.message);return res.status(500).json({ok:false,error:'wallet-profile-save-failed'});}
 });
-app.post('/api/checkin/claim',async(req,res)=>{
-  try{
-    if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
-    const uid=String(req.body&&req.body.uid||'').trim();
-    const requestId=String(req.body&&req.body.requestId||'');
-    if(!isSafeUid(uid)||!/^[A-Za-z0-9_-]{16,100}$/.test(requestId))return res.status(400).json({ok:false,error:'invalid-checkin-request'});
-    const userRef=db.ref(`users/${uid}`);
-    const timestamp=Date.now();
-    const nyDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(timestamp));
-    const nyTime=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true}).format(new Date(timestamp));
-    const rewards=[0,1,2,3,4,5,5,5];
-    let outcome='';
-    const tx=await userRef.transaction(current=>{
-      if(!current)return;
-      const user=current;
-      const requests=user.checkinRequests&&typeof user.checkinRequests==='object'?user.checkinRequests:{};
-      if(requests[requestId]){outcome='duplicate';return user;}
-      const storedRecords=user.checkinRecords&&typeof user.checkinRecords==='object'?user.checkinRecords:{};
-      let state=user.dailyCheckinState&&typeof user.dailyCheckinState==='object'?user.dailyCheckinState:{};
-      // Migrate legacy accounts from their durable ledger when daily state is absent.
-      if(!Number(state.lastCheckinTime||0)){
-        const prior=Object.values(storedRecords).filter(Boolean).sort((a,b)=>Number(a.timestamp||0)-Number(b.timestamp||0));
-        const last=prior[prior.length-1];
-        if(last){
-          const lastTs=Number(last.timestamp||0);
-          const lastDay=Math.max(1,Math.min(7,Number(last.day)||1));
-          const dateOf=(ts)=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ts));
-          state={currentDay:lastDay>=7?1:lastDay+1,lastCheckinDate:dateOf(lastTs),lastCheckinTime:lastTs,totalEarned:prior.reduce((sum,row)=>sum+(Number(row.amount)||0),0),checkedDays:lastDay>=7?[]:prior.slice(-7).map(row=>Number(row.day)||1),checkinHistory:prior.slice(-50).reverse().map(row=>({date:row.date||dateOf(Number(row.timestamp||0)),time:row.time_us||'',amount:Number(row.amount)||0,count:Number(row.day)||0}))};
-        }
-      }
-      const lastTime=Number(state.lastCheckinTime||0);
-      if(lastTime&&timestamp-lastTime<24*60*60*1000){outcome='too-soon';return;}
-      const lastDate=String(state.lastCheckinDate||'');
-      let day=Math.max(1,Math.min(7,Math.floor(Number(state.currentDay)||1)));
-      if(lastDate&&lastDate!==nyDate){
-        const yesterday=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(timestamp-24*60*60*1000));
-        if(lastDate!==yesterday)day=1;
-      }
-      const amount=rewards[day]||0;
-      const record={day,amount,timestamp,time_us:nyTime,date:nyDate,requestId};
-      const records=user.checkinRecords&&typeof user.checkinRecords==='object'?{...user.checkinRecords}:{};
-      records[requestId]=record;
-      const history=Array.isArray(state.checkinHistory)?state.checkinHistory.slice():[];
-      history.unshift({date:nyDate,time:nyTime,amount,count:day});
-      const nextDay=day>=7?1:day+1;
-      const checked=day>=7?[]:(Array.isArray(state.checkedDays)?state.checkedDays.filter(v=>Number(v)>=1&&Number(v)<=7):[]).concat(day);
-      const nextState={currentDay:nextDay,lastCheckinDate:nyDate,lastCheckinTime:timestamp,totalEarned:Number(state.totalEarned||0)+amount,checkedDays:checked,checkinHistory:history.slice(0,50)};
-      const balance=Number(user.balance||0)+amount;
-      outcome='committed';
-      return {...user,balance,lastUpdate:timestamp,boost_last:timestamp,signIn:true,checkinRecords:records,dailyCheckinState:nextState,checkinRequests:{...requests,[requestId]:{timestamp,amount,day,balanceAfter:balance}}};
-    },undefined,false);
-    const finalUser=tx.snapshot.val()||{};
-    if(!tx.committed){
-      if(outcome==='too-soon')return res.status(429).json({ok:false,error:'checkin-24-hour-rule',state:finalUser.dailyCheckinState||null});
-      return res.status(409).json({ok:false,error:'checkin-not-committed'});
-    }
-    const saved=finalUser.checkinRequests&&finalUser.checkinRequests[requestId];
-    if(!saved)return res.status(503).json({ok:false,error:'checkin-write-not-confirmed'});
-    try{broadcastSSE({type:'balance',userId:uid,balance:Number(finalUser.balance||0),source:'daily_checkin'});}catch(_e){}
-    return res.json({ok:true,duplicate:outcome==='duplicate',balance:Number(finalUser.balance||0),state:finalUser.dailyCheckinState,record:finalUser.checkinRecords&&finalUser.checkinRecords[requestId]});
-  }catch(e){console.error('[checkin claim] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'checkin-claim-failed'});}
-});
-
 app.get('/api/user/daily-state',async(req,res)=>{
   try{
     const uid=String(req.query.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
-    const saved=await db.ref(`users/${uid}/dailyCheckinState`).once('value');if(saved.exists())return res.json({ok:true,state:saved.val()||{}});
-    const ledgerSnap=await db.ref(`users/${uid}/checkinRecords`).once('value');
-    const ledger=Object.values(ledgerSnap.val()||{}).sort((a,b)=>Number(a.timestamp||0)-Number(b.timestamp||0));
-    if(!ledger.length)return res.json({ok:true,state:null});
+    const [saved,ledgerSnap]=await Promise.all([
+      db.ref(`users/${uid}/dailyCheckinState`).once('value'),
+      db.ref(`users/${uid}/checkinRecords`).once('value')
+    ]);
+    const ledger=Object.values(ledgerSnap.val()||{}).filter(Boolean).sort((a,b)=>Number(a.timestamp||0)-Number(b.timestamp||0));
+    if(!ledger.length)return res.json({ok:true,state:saved.exists()?(saved.val()||{}):null});
     const recent=ledger.slice(-50),last=recent[recent.length-1]||{};
     const df=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
     const tf=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true});
@@ -6411,7 +6338,21 @@ app.post('/api/user/daily-state',async(req,res)=>{
     const uid=String(req.body&&req.body.uid||'').trim(),s=req.body&&req.body.state;
     if(!isSafeUid(uid)||!s||typeof s!=='object'||Array.isArray(s))return res.status(400).json({ok:false,error:'invalid-daily-state'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
     const state={currentDay:Math.max(1,Math.min(7,Math.floor(Number(s.currentDay)||1))),lastCheckinDate:s.lastCheckinDate?String(s.lastCheckinDate).slice(0,32):null,lastCheckinTime:Number(s.lastCheckinTime)||0,totalEarned:Number(s.totalEarned)||0,checkedDays:Array.isArray(s.checkedDays)?s.checkedDays.map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=7):[],checkinHistory:Array.isArray(s.checkinHistory)?s.checkinHistory.slice(0,50).map(r=>({date:String(r.date||'').slice(0,32),time:String(r.time||'').slice(0,48),amount:Number(r.amount)||0,count:Math.max(0,Math.min(7,Number(r.count)||0))})):[]};
-    await db.ref(`users/${uid}/dailyCheckinState`).set(state);return res.json({ok:true});
+    const stateRef=db.ref(`users/${uid}/dailyCheckinState`);
+    await stateRef.transaction(current=>{
+      if(!current)return state;
+      const currentTime=Number(current.lastCheckinTime)||0,incomingTime=Number(state.lastCheckinTime)||0;
+      const latest=Object.assign({},incomingTime>=currentTime?state:current);
+      const mergedRows=new Map();
+      [...(Array.isArray(current.checkinHistory)?current.checkinHistory:[]),...state.checkinHistory].forEach(row=>{
+        if(!row)return;
+        mergedRows.set([row.date||'',row.time||'',row.count||'',row.amount||''].join('|'),row);
+      });
+      latest.checkinHistory=Array.from(mergedRows.values()).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(b.time||'').localeCompare(String(a.time||''))).slice(0,50);
+      latest.totalEarned=Math.max(Number(current.totalEarned)||0,Number(state.totalEarned)||0);
+      return latest;
+    });
+    return res.json({ok:true});
   }catch(e){console.error('[daily-state POST]',e.message);return res.status(500).json({ok:false,error:'daily-state-save-failed'});}
 });
 app.get('/api/user/lucky-history',async(req,res)=>{
