@@ -15,7 +15,13 @@ const upload = multer();
 
 const app = express();
 app.disable('etag');
-app.use(cors());
+const xwAllowedOrigins=String(process.env.XW_ALLOWED_ORIGINS||'').split(',').map(v=>v.trim()).filter(Boolean);
+app.use(cors({
+  origin:function(origin,callback){
+    if(!origin||!xwAllowedOrigins.length||xwAllowedOrigins.includes(origin))return callback(null,true);
+    return callback(new Error('origin-not-allowed'));
+  }
+}));
 app.use(express.json({ limit: '10mb' }));
 
 const PORT = process.env.PORT || 8080;
@@ -688,8 +694,25 @@ async function buildXwAccountSnapshot(uid){
     referrals:sanitizeXwRecoveryValue(referralSnap.val()||{}),
     commissionLogs:sanitizeXwRecoveryValue(commissionSnap.val()||{})
   };
+  // Independent reward/check-in state is explicitly included and counted.
+  // These values remain in their existing Firebase paths; this is read-only.
+  const rewardData={
+    dailyCheckinState:sanitizeXwRecoveryValue(rawUser.dailyCheckinState||null),
+    checkinRecords:sanitizeXwRecoveryValue(rawUser.checkinRecords||{}),
+    signIn:rawUser.signIn===true,
+    luckyWheelRecords:sanitizeXwRecoveryValue(rawUser.luckyWheelRecords||{}),
+    rouletteSpinConsumed:String(rawUser.rouletteSpinConsumed||'')
+  };
   const balance=safeNumber(rawUser.balance,0);
-  return {ok:true,uid,userExists:true,balance,portfolio,orders,settings:safeUser.settings||{},userData:safeUser,transfers:sanitizeXwRecoveryValue(transferRaw)||{},relatedData,syncedAt:Date.now()};
+  const recordCounts={
+    recharge:orders.recharge.length,withdraw:orders.withdraw.length,buysell:orders.buysell.length,
+    swap:orders.swap.length,plan:orders.plan.length,loans:orders.loans.length,transfers:orders.transfers.length,
+    checkin:Object.keys(rewardData.checkinRecords||{}).length,
+    luckyWheel:Object.keys(rewardData.luckyWheelRecords||{}).length,
+    hasDailyCheckinState:rewardData.dailyCheckinState?1:0,
+    hasRouletteMarker:rewardData.rouletteSpinConsumed?1:0
+  };
+  return {ok:true,uid,userExists:true,snapshotVersion:3,balance,portfolio,orders,settings:safeUser.settings||{},userData:safeUser,transfers:sanitizeXwRecoveryValue(transferRaw)||{},relatedData,rewardData,recordCounts,syncedAt:Date.now()};
 }
 
 async function calcPortfolio(uid){
@@ -882,15 +905,22 @@ app.post('/api/recovery/snapshot/backup', async (req,res)=>{
     const encoded=JSON.stringify(snapshot);
     if(encoded.length>8*1024*1024)return res.status(413).json({ok:false,error:'account-backup-too-large-contact-support'});
     const created=now();
-    const ref=db.ref(`recovery/${phraseHash}`);
-    const existing=await ref.once('value');
+    const userRef=db.ref(`users/${userId}`);
+    const currentUser=(await userRef.once('value')).val()||{};
+    const oldHash=String(currentUser.recoveryHash||'').toLowerCase();
+    const newRef=db.ref(`recovery/${phraseHash}`);
+    const existing=await newRef.once('value');
     if(existing.exists()&&String((existing.val()||{}).userId||'')!==userId)return res.status(409).json({ok:false,error:'recovery-phrase-already-registered'});
-    await ref.set({userId,created,snapshotVersion:2,snapshot});
-    await db.ref(`users/${userId}/recoveryHash`).set(phraseHash);
-    const verify=await ref.once('value');
+    // Commit the new backup and revoke the previous phrase in one RTDB multi-path update.
+    const updates={};
+    updates[`recovery/${phraseHash}`]={userId,created,snapshotVersion:3,snapshot};
+    updates[`users/${userId}/recoveryHash`]=phraseHash;
+    if(oldHash&&oldHash!==phraseHash)updates[`recovery/${oldHash}`]=null;
+    await db.ref().update(updates);
+    const verify=await newRef.once('value');
     const saved=verify.val()||{};
-    if(saved.userId!==userId||!saved.snapshot||saved.snapshot.uid!==userId)return res.status(503).json({ok:false,error:'backup-write-not-confirmed'});
-    return res.json({ok:true,snapshotVersion:2,recordCounts:Object.fromEntries(Object.entries(snapshot.orders).map(([k,v])=>[k,Array.isArray(v)?v.length:0])),created});
+    if(saved.userId!==userId||!saved.snapshot||saved.snapshot.uid!==userId||String((await userRef.child('recoveryHash').once('value')).val()||'')!==phraseHash)return res.status(503).json({ok:false,error:'backup-write-not-confirmed'});
+    return res.json({ok:true,snapshotVersion:3,recordCounts:snapshot.recordCounts||{},created,previousRecoveryRevoked:!!(oldHash&&oldHash!==phraseHash)});
   }catch(e){console.error('[XW recovery backup] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-backup-failed'});}
 });
 
@@ -901,12 +931,26 @@ app.post('/api/recovery/snapshot/restore',async(req,res)=>{
     if(!/^[a-f0-9]{64}$/.test(phraseHash))return res.status(400).json({ok:false,error:'invalid-recovery-phrase'});
     const snap=await db.ref(`recovery/${phraseHash}`).once('value');
     if(!snap.exists())return res.status(404).json({ok:false,error:'recovery-phrase-not-found'});
-    const record=snap.val()||{},snapshot=record.snapshot||{};
-    if(!isSafeUid(String(record.userId||''))||snapshot.uid!==record.userId||snapshot.userExists!==true||!snapshot.userData||!snapshot.orders||!snapshot.portfolio){
+    const record=snap.val()||{},backupSnapshot=record.snapshot||{};
+    if(!isSafeUid(String(record.userId||''))||backupSnapshot.uid!==record.userId||backupSnapshot.userExists!==true||!backupSnapshot.userData||!backupSnapshot.orders||!backupSnapshot.portfolio){
       return res.status(409).json({ok:false,error:'recovery-backup-incomplete-contact-support'});
     }
+    // Firebase is the live source of truth. Rebuild the latest account at restore
+    // time so activity after the original backup is not lost on a new phone.
+    const snapshot=await buildXwAccountSnapshot(String(record.userId));
+    if(!snapshot)return res.status(404).json({ok:false,error:'recovered-account-not-found-in-firebase'});
+    // A successful recovery must establish a new device session, not merely set
+    // client-side "verified" flags. The phrase is never stored in the session.
+    const sessionId=crypto.randomBytes(16).toString('hex');
+    const sessionToken=crypto.randomBytes(32).toString('hex');
+    const sessionDevice={
+      status:'active',tokenHash:crypto.createHash('sha256').update(sessionToken).digest('hex'),
+      createdAt:Date.now(),lastSeenAt:Date.now(),label:String(req.body&&req.body.deviceLabel||'Recovered mobile device').slice(0,100),
+      recoveryAuthenticated:true
+    };
+    await db.ref(`users/${record.userId}/deviceSessions/${sessionId}`).set(sessionDevice);
     res.set('Cache-Control','no-store');
-    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,snapshotVersion:Number(record.snapshotVersion||1)});
+    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,snapshotVersion:Number(record.snapshotVersion||1),deviceSession:{sessionId,sessionToken}});
   }catch(e){console.error('[XW recovery restore] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-restore-failed'});}
 });
 
@@ -1005,6 +1049,7 @@ app.get('/api/sync/:uid', async (req, res) => {
     const uid = String(req.params.uid || '').trim();
     if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid uid' });
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    if (!(await xwAuthorizeUidRequest(req,uid))) return res.status(401).json({ok:false,error:'wallet-session-required'});
 
     const [userSnap, balanceSnap, settingsSnap] = await Promise.all([
       db.ref(`users/${uid}`).once('value'),
@@ -1187,6 +1232,37 @@ function xwIssueAuthSession(uid, method) {
   const payload = Buffer.from(JSON.stringify({ uid, method, iat: nowSec, exp: nowSec + 12 * 60 * 60 })).toString('base64url');
   const signature = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return payload + '.' + signature;
+}
+
+function xwVerifyAuthSession(token, uid) {
+  try {
+    const secret=String(process.env.AUTH_SESSION_SECRET||'');
+    if(secret.length<32)return false;
+    const parts=String(token||'').split('.');
+    if(parts.length!==2)return false;
+    const expected=crypto.createHmac('sha256',secret).update(parts[0]).digest('base64url');
+    const a=Buffer.from(expected),b=Buffer.from(parts[1]);
+    if(a.length!==b.length||!a.length||!crypto.timingSafeEqual(a,b))return false;
+    const payload=JSON.parse(Buffer.from(parts[0],'base64url').toString('utf8'));
+    const nowSec=Math.floor(Date.now()/1000);
+    return String(payload.uid||'')===String(uid||'')&&Number(payload.exp)>nowSec&&Number(payload.iat)<=nowSec+60;
+  } catch(_) { return false; }
+}
+async function xwAuthorizeUidRequest(req, uid) {
+  const sid=String(req.headers['x-xw-device-session']||req.query.sid||'');
+  const deviceToken=String(req.headers['x-xw-device-token']||req.query.st||'');
+  if(/^[a-f0-9]{32}$/i.test(sid)&&/^[a-f0-9]{64}$/i.test(deviceToken)) {
+    const snap=await db.ref(`users/${uid}/deviceSessions/${sid}`).once('value');
+    const session=snap.val()||{};
+    const supplied=crypto.createHash('sha256').update(deviceToken).digest('hex');
+    const a=Buffer.from(supplied),b=Buffer.from(String(session.tokenHash||''));
+    if(session.status==='active'&&a.length===b.length&&a.length>0&&crypto.timingSafeEqual(a,b)) {
+      await db.ref(`users/${uid}/deviceSessions/${sid}/lastSeenAt`).set(Date.now());
+      return true;
+    }
+  }
+  const authToken=String((req.headers.authorization||'').replace(/^Bearer\s+/i,'')||req.headers['x-xw-auth-session']||req.query.auth||'');
+  return xwVerifyAuthSession(authToken,uid);
 }
 async function xwFindUidByEmail(email) {
   if (!db) return null;
@@ -4214,15 +4290,18 @@ return res.json({ ok: true });
    SSE endpoints
 --------------------------------------------------------- */
 app.get('/api/orders/stream', async (req, res) => {
+  const uid=String(req.query.uid||'').trim();
+  if(!isSafeUid(uid)||!db||!(await xwAuthorizeUidRequest(req,uid)))return res.status(401).json({ok:false,error:'wallet-session-required'});
   res.set({ 'Content-Type':'text/event-stream', 'Cache-Control':'no-cache', 'Connection':'keep-alive' });
   res.flushHeaders();
   const ka = setInterval(()=>{ try{ res.write(':\n\n'); } catch(e){} }, 15000);
-  global.__sseClients.push({ res, uid: null, ka });
+  global.__sseClients.push({ res, uid, ka });
   req.on('close', () => { clearInterval(ka); global.__sseClients = global.__sseClients.filter(c => c.res !== res); });
 });
 
 app.get('/wallet/:uid/sse', async (req, res) => {
   const uid = String(req.params.uid || '').trim();
+  if(!isSafeUid(uid)||!db||!(await xwAuthorizeUidRequest(req,uid)))return res.status(401).json({ok:false,error:'wallet-session-required'});
   await ensureUserExists(uid);
   res.set({ 'Content-Type':'text/event-stream', 'Cache-Control':'no-cache', 'Connection':'keep-alive' });
   res.flushHeaders();
@@ -4270,6 +4349,7 @@ try {
           const pf = await calcPortfolio(uid);
           broadcastSSE({ type:'balance', userId: uid, balance: safeNumber(data.balance,0), portfolio: pf });
         }
+        broadcastSSE({type:'account-sync',userId:uid,updatedAt:Date.now()});
       } catch(e){}
     });
   }
@@ -6283,6 +6363,7 @@ app.post('/api/user/wallet-profile', async (req,res)=>{
 app.get('/api/user/daily-state',async(req,res)=>{
   try{
     const uid=String(req.query.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+     if(!(await xwAuthorizeUidRequest(req,uid)))return res.status(401).json({ok:false,error:'wallet-session-required'});
     const saved=await db.ref(`users/${uid}/dailyCheckinState`).once('value');if(saved.exists())return res.json({ok:true,state:saved.val()||{}});
     const ledgerSnap=await db.ref(`users/${uid}/checkinRecords`).once('value');
     const ledger=Object.values(ledgerSnap.val()||{}).sort((a,b)=>Number(a.timestamp||0)-Number(b.timestamp||0));
@@ -6299,6 +6380,7 @@ app.post('/api/user/daily-state',async(req,res)=>{
   try{
     const uid=String(req.body&&req.body.uid||'').trim(),s=req.body&&req.body.state;
     if(!isSafeUid(uid)||!s||typeof s!=='object'||Array.isArray(s))return res.status(400).json({ok:false,error:'invalid-daily-state'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+     if(!(await xwAuthorizeUidRequest(req,uid)))return res.status(401).json({ok:false,error:'wallet-session-required'});
     const state={currentDay:Math.max(1,Math.min(7,Math.floor(Number(s.currentDay)||1))),lastCheckinDate:s.lastCheckinDate?String(s.lastCheckinDate).slice(0,32):null,lastCheckinTime:Number(s.lastCheckinTime)||0,totalEarned:Number(s.totalEarned)||0,checkedDays:Array.isArray(s.checkedDays)?s.checkedDays.map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=7):[],checkinHistory:Array.isArray(s.checkinHistory)?s.checkinHistory.slice(0,50).map(r=>({date:String(r.date||'').slice(0,32),time:String(r.time||'').slice(0,48),amount:Number(r.amount)||0,count:Math.max(0,Math.min(7,Number(r.count)||0))})):[]};
     await db.ref(`users/${uid}/dailyCheckinState`).set(state);return res.json({ok:true});
   }catch(e){console.error('[daily-state POST]',e.message);return res.status(500).json({ok:false,error:'daily-state-save-failed'});}
@@ -6306,6 +6388,7 @@ app.post('/api/user/daily-state',async(req,res)=>{
 app.get('/api/user/lucky-history',async(req,res)=>{
   try{
     const uid=String(req.query.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+     if(!(await xwAuthorizeUidRequest(req,uid)))return res.status(401).json({ok:false,error:'wallet-session-required'});
     const [rs,cs]=await Promise.all([db.ref(`users/${uid}/luckyWheelRecords`).once('value'),db.ref(`users/${uid}/rouletteSpinConsumed`).once('value')]);
     const list=Object.values(rs.val()||{}).sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0)).slice(0,50);
     return res.json({ok:true,list,consumedMarker:String(cs.val()||'')});
@@ -6314,6 +6397,7 @@ app.get('/api/user/lucky-history',async(req,res)=>{
 app.post('/api/user/lucky-history',async(req,res)=>{
   try{
     const uid=String(req.body&&req.body.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+     if(!(await xwAuthorizeUidRequest(req,uid)))return res.status(401).json({ok:false,error:'wallet-session-required'});
     const up={},item=req.body&&req.body.item;
     if(item&&typeof item==='object'){const id=crypto.randomUUID();up[`users/${uid}/luckyWheelRecords/${id}`]={time:String(item.time||'').slice(0,80),label:String(item.label||'').slice(0,80),amount:Number(item.amount)||0,type:String(item.type||'').slice(0,32),timestamp:Number(item.timestamp)||now()};}
     if(req.body&&req.body.consumedMarker!==undefined)up[`users/${uid}/rouletteSpinConsumed`]=String(req.body.consumedMarker||'').slice(0,80);
