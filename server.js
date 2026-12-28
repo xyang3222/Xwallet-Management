@@ -1201,10 +1201,24 @@ app.get('/api/user/login-password', async (req, res) => {
 
 
 // ================= X-WALLET verified Email + Telegram authentication =================
-// These challenges are intentionally short-lived and memory-only. Secrets stay on the backend.
-const xwEmailChallenges = new Map();
+// OTP challenges live in Firebase so Railway restarts and multiple instances keep working.
 const XW_EMAIL_OTP_TTL = 10 * 60 * 1000;
 const XW_EMAIL_RESEND_WAIT = 60 * 1000;
+function xwEmailChallengeRef(purpose, email) {
+  const id = crypto.createHash('sha256').update(String(purpose) + ':' + xwNormalizeEmail(email)).digest('hex');
+  return db.ref('authEmailChallenges/' + id);
+}
+async function xwReadEmailChallenge(purpose, email) {
+  const snap = await xwEmailChallengeRef(purpose, email).once('value');
+  return snap.exists() ? (snap.val() || {}) : null;
+}
+async function xwIncrementEmailChallengeAttempts(purpose, email) {
+  const tx = await xwEmailChallengeRef(purpose, email).child('attempts').transaction(v => (Number(v) || 0) + 1);
+  return Number(tx.snapshot && tx.snapshot.val()) || 0;
+}
+async function xwDeleteEmailChallenge(purpose, email) {
+  await xwEmailChallengeRef(purpose, email).remove();
+}
 
 function xwNormalizeEmail(value) {
   return String(value || '').trim().toLowerCase();
@@ -1276,31 +1290,48 @@ function xwVerifyTelegramAuth(data) {
   };
 }
 async function xwSendEmailCode(email, code) {
-  const apiKey = String(process.env.RESEND_API_KEY || '');
-  const from = String(process.env.EMAIL_FROM || '');
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const from = String(process.env.EMAIL_FROM || '').trim();
   if (!apiKey || !from) throw new Error('email-service-not-configured');
-  const response = await axios.post('https://api.resend.com/emails', {
-    from,
-    to: [email],
-    subject: 'Your X-WALLET verification code',
-    html: `<div style="font-family:Arial,sans-serif;background:#08152b;color:#edf5ff;padding:28px;border-radius:14px"><h2>X-WALLET</h2><p>Your verification code is:</p><div style="font-size:32px;font-weight:800;letter-spacing:8px;padding:16px 0">${code}</div><p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p></div>`
-  }, { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 15000 });
-  if (response.status < 200 || response.status >= 300) throw new Error('email-send-failed');
+  try {
+    const response = await axios.post('https://api.resend.com/emails', {
+      from, to: [email], subject: 'Your X-WALLET verification code',
+      html: `<div style="font-family:Arial,sans-serif;background:#08152b;color:#edf5ff;padding:28px;border-radius:14px"><h2>X-WALLET</h2><p>Your verification code is:</p><div style="font-size:32px;font-weight:800;letter-spacing:8px;padding:16px 0">${code}</div><p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p></div>`
+    }, { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 15000 });
+    if (response.status < 200 || response.status >= 300) throw new Error('resend-http-' + response.status);
+  } catch (err) {
+    const status = Number(err && err.response && err.response.status) || 0;
+    const data = err && err.response && err.response.data || {};
+    const providerMessage = String(data.message || data.error || data.name || '').slice(0, 240);
+    console.error('[XW Resend rejected email]', status, providerMessage || (err && err.message));
+    if (status === 403) throw new Error('resend-forbidden: ' + (providerMessage || 'Resend rejected this sender or API key. Check sender-domain verification and API-key permissions.'));
+    if (status === 401) throw new Error('resend-unauthorized: verify RESEND_API_KEY in the backend Railway service.');
+    if (status === 422) throw new Error('resend-invalid-sender-or-recipient: ' + (providerMessage || 'Check EMAIL_FROM and recipient address.'));
+    if (status) throw new Error('resend-http-' + status + ': ' + (providerMessage || 'Email provider rejected the request.'));
+    throw new Error('resend-network-error: ' + String(err && err.message || 'Unable to reach Resend.'));
+  }
 }
 async function xwCreateEmailChallenge(email, purpose, uid) {
   const normalized = xwNormalizeEmail(email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) || normalized.length > 254)
     throw new Error('invalid-email-address');
-  const key = `${purpose}:${normalized}`;
-  const previous = xwEmailChallenges.get(key);
-  if (previous && Date.now() - previous.createdAt < XW_EMAIL_RESEND_WAIT)
+  if (!db) throw new Error('firebase-unavailable');
+  const ref = xwEmailChallengeRef(purpose, normalized);
+  const previous = await xwReadEmailChallenge(purpose, normalized);
+  if (previous && Date.now() - Number(previous.createdAt || 0) < XW_EMAIL_RESEND_WAIT)
     throw new Error('please-wait-before-resending');
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   const secret = String(process.env.AUTH_SESSION_SECRET || '');
   if (secret.length < 32) throw new Error('AUTH_SESSION_SECRET must contain at least 32 characters');
+  const key = `${purpose}:${normalized}`;
   const codeHash = crypto.createHmac('sha256', secret).update(`${key}:${code}`).digest('hex');
-  await xwSendEmailCode(normalized, code);
-  xwEmailChallenges.set(key, { codeHash, uid: uid || '', createdAt: Date.now(), expiresAt: Date.now() + XW_EMAIL_OTP_TTL, attempts: 0 });
+  await ref.set({ purpose, email: normalized, codeHash, uid: uid || '', createdAt: Date.now(), expiresAt: Date.now() + XW_EMAIL_OTP_TTL, attempts: 0 });
+  try {
+    await xwSendEmailCode(normalized, code);
+  } catch (err) {
+    await ref.remove().catch(() => {});
+    throw err;
+  }
 }
 app.get('/api/auth/config', (_req, res) => {
   return res.json({ ok: true, telegramBotUsername: String(process.env.TELEGRAM_LOGIN_BOT_USERNAME || '').replace(/^@/, '') });
@@ -1320,7 +1351,7 @@ app.post('/api/auth/email/request', async (req, res) => {
     await xwCreateEmailChallenge(email, 'login', uid);
     return res.json({ ok:true, message:'verification-code-sent' });
   } catch (e) {
-    const status = e.message === 'please-wait-before-resending' ? 429 : (e.message === 'email-service-not-configured' || e.message.includes('AUTH_SESSION_SECRET') ? 503 : 400);
+    const status = e.message === 'please-wait-before-resending' ? 429 : (e.message === 'email-service-not-configured' || e.message.includes('AUTH_SESSION_SECRET') || e.message === 'firebase-unavailable' ? 503 : (e.message.startsWith('resend-') ? 502 : 400));
     console.error('[XW email login request]', e.message);
     return res.status(status).json({ ok:false, error:e.message || 'email-code-send-failed' });
   }
@@ -1330,18 +1361,18 @@ app.post('/api/auth/email/verify', async (req, res) => {
     const email = xwNormalizeEmail(req.body && req.body.email);
     const code = String(req.body && req.body.code || '').trim();
     const key = `login:${email}`;
-    const challenge = xwEmailChallenges.get(key);
-    if (!challenge || Date.now() > challenge.expiresAt) {
-      xwEmailChallenges.delete(key);
+    const challenge = await xwReadEmailChallenge('login', email);
+    if (!challenge || Date.now() > Number(challenge.expiresAt || 0)) {
+      await xwDeleteEmailChallenge('login', email);
       return res.status(400).json({ ok:false, error:'code-expired-request-another' });
     }
-    challenge.attempts++;
+    const attempts = await xwIncrementEmailChallengeAttempts('login', email);
     const hash = crypto.createHmac('sha256', String(process.env.AUTH_SESSION_SECRET || '')).update(`${key}:${code}`).digest('hex');
-    if (challenge.attempts > 5 || !xwSafeEqualHex(challenge.codeHash, hash)) {
-      if (challenge.attempts >= 5) xwEmailChallenges.delete(key);
+    if (attempts > 5 || !xwSafeEqualHex(challenge.codeHash, hash)) {
+      if (attempts >= 5) await xwDeleteEmailChallenge('login', email);
       return res.status(400).json({ ok:false, error:'invalid-verification-code' });
     }
-    xwEmailChallenges.delete(key);
+    await xwDeleteEmailChallenge('login', email);
     const sessionToken = xwIssueAuthSession(challenge.uid, 'email');
     return res.json({ ok:true, uid:challenge.uid, sessionToken, method:'email' });
   } catch (e) {
@@ -1363,7 +1394,7 @@ app.post('/api/user/email-bind/request', async (req, res) => {
     await xwCreateEmailChallenge(email, 'bind', uid);
     return res.json({ ok:true, message:'verification-code-sent' });
   } catch (e) {
-    const status = e.message === 'please-wait-before-resending' ? 429 : (e.message === 'email-service-not-configured' || e.message.includes('AUTH_SESSION_SECRET') ? 503 : 400);
+    const status = e.message === 'please-wait-before-resending' ? 429 : (e.message === 'email-service-not-configured' || e.message.includes('AUTH_SESSION_SECRET') || e.message === 'firebase-unavailable' ? 503 : (e.message.startsWith('resend-') ? 502 : 400));
     console.error('[XW email bind request]', e.message);
     return res.status(status).json({ ok:false, error:e.message || 'email-bind-code-send-failed' });
   }
@@ -1376,22 +1407,22 @@ app.post('/api/user/email-bind/verify', async (req, res) => {
     const code = String(req.body && req.body.code || '').trim();
     if (!isSafeUid(uid)) return res.status(400).json({ ok:false, error:'invalid-uid' });
     const key = `bind:${email}`;
-    const challenge = xwEmailChallenges.get(key);
-    if (!challenge || challenge.uid !== uid || Date.now() > challenge.expiresAt) {
-      xwEmailChallenges.delete(key);
+    const challenge = await xwReadEmailChallenge('bind', email);
+    if (!challenge || String(challenge.uid || '') !== uid || Date.now() > Number(challenge.expiresAt || 0)) {
+      await xwDeleteEmailChallenge('bind', email);
       return res.status(400).json({ ok:false, error:'code-expired-request-another' });
     }
-    challenge.attempts++;
+    const attempts = await xwIncrementEmailChallengeAttempts('bind', email);
     const hash = crypto.createHmac('sha256', String(process.env.AUTH_SESSION_SECRET || '')).update(`${key}:${code}`).digest('hex');
-    if (challenge.attempts > 5 || !xwSafeEqualHex(challenge.codeHash, hash)) {
-      if (challenge.attempts >= 5) xwEmailChallenges.delete(key);
+    if (attempts > 5 || !xwSafeEqualHex(challenge.codeHash, hash)) {
+      if (attempts >= 5) await xwDeleteEmailChallenge('bind', email);
       return res.status(400).json({ ok:false, error:'invalid-verification-code' });
     }
     const owner = await xwFindUidByEmail(email);
     if (owner && owner !== uid) return res.status(409).json({ ok:false, error:'email-already-linked' });
     const existingUserSnap = await db.ref(`users/${uid}`).once('value');
     const existingEmail = xwNormalizeEmail((existingUserSnap.val() || {}).email || (existingUserSnap.val() || {}).contactEmail || '');
-    xwEmailChallenges.delete(key);
+    await xwDeleteEmailChallenge('bind', email);
     const stamp = Date.now();
     const updates = {};
     if (existingEmail && existingEmail !== email) updates[`authIndexes/email/${xwEmailIndexKey(existingEmail)}`] = null;
@@ -5311,6 +5342,36 @@ app.post('/api/profiles/batch', async (req, res) => {
 /* ---------------------------------------------------------
    会员概览 - 读取聚合数据
 --------------------------------------------------------- */
+
+app.post('/api/admin/member-email/:uid', async (req,res)=>{
+  try{
+    const auth=req.headers.authorization||'';
+    if(!auth.startsWith('Bearer '))return res.status(403).json({ok:false,error:'forbidden'});
+    if(!await isValidAdminToken(auth.slice(7)))return res.status(403).json({ok:false,error:'forbidden'});
+    const uid=String(req.params.uid||'').trim(),email=xwNormalizeEmail(req.body&&req.body.email);
+    if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)return res.status(400).json({ok:false,error:'invalid-email-address'});
+    if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const [userSnap,profileSnap]=await Promise.all([db.ref(`users/${uid}`).once('value'),db.ref(`profiles/${uid}/profile`).once('value')]);
+    if(!userSnap.exists())return res.status(404).json({ok:false,error:'user-not-found'});
+    const owner=await xwFindUidByEmail(email);
+    if(owner&&owner!==uid)return res.status(409).json({ok:false,error:'email-already-linked'});
+    const user=userSnap.val()||{},profile=profileSnap.val()||{},old=xwNormalizeEmail(profile.email||user.email||user.contactEmail||'');
+    const stamp=Date.now(),updates={};
+    if(old&&old!==email)updates[`authIndexes/email/${xwEmailIndexKey(old)}`]=null;
+    updates[`authIndexes/email/${xwEmailIndexKey(email)}`]=uid;
+    updates[`users/${uid}/email`]=email;
+    updates[`users/${uid}/contactEmail`]=email;
+    updates[`users/${uid}/emailVerifiedAt`]=stamp;
+    updates[`users/${uid}/auth/email`]={email,verifiedAt:stamp,verifiedByAdmin:true};
+    updates[`profiles/${uid}/profile/email`]=email;
+    updates[`profiles/${uid}/profile/emailVerifiedAt`]=stamp;
+    updates[`profiles/${uid}/profile/emailBindingStatus`]='Verified';
+    await db.ref().update(updates);
+    return res.json({ok:true,email,emailVerified:true});
+  }catch(e){console.error('[admin member email update]',e.message);return res.status(500).json({ok:false,error:'admin-email-update-failed'});}
+});
+
 app.get('/api/admin/member-overview/:uid', async (req, res) => {
   try {
     const auth = req.headers.authorization || '';
@@ -5327,6 +5388,11 @@ app.get('/api/admin/member-overview/:uid', async (req, res) => {
 
     const userSnap = await db.ref(`users/${uid}`).once('value');
     const user = userSnap.exists() ? userSnap.val() : {};
+    const contactProfileSnap = await db.ref(`profiles/${uid}/profile`).once('value');
+    const contactProfile = contactProfileSnap.val() || {};
+    const emailValue = String(contactProfile.email || user.email || user.contactEmail || '');
+    const telegramAuth = user.auth && user.auth.telegram || {};
+    const emailAuth = user.auth && user.auth.email || {};
 
     // 直接读取登录密码明文路径，防止嵌套对象层级缺失导致读取失败
     const pwdSnap = await db.ref(`users/${uid}/settings/loginPassword`).once('value');
@@ -5404,6 +5470,11 @@ app.get('/api/admin/member-overview/:uid', async (req, res) => {
       registerDays: registerDays,
       loginBrowser: user.loginBrowser || '',
       memberNote: user.memberNote || '',
+      email: emailValue,
+      emailVerified: !!(emailAuth.verifiedAt || user.emailVerifiedAt || contactProfile.emailVerifiedAt),
+      telegram: String(contactProfile.telegram || user.telegram || ''),
+      telegramUserId: String(contactProfile.telegramUserId || telegramAuth.id || ''),
+      telegramBindingStatus: String(contactProfile.telegramBindingStatus || (telegramAuth.id ? 'Verified' : 'Not Bound')),
       checkinRecords: checkinRecords
     };
 
@@ -6235,5 +6306,73 @@ app.post('/wallet/:uid/vip', async (req, res) => {
 /* ---------------------------------------------------------
    Start server
 --------------------------------------------------------- */
+
+
+// X-WALLET durable profile and reward state; all data lives in Firebase.
+app.get('/api/user/wallet-profile', async (req,res)=>{
+  try {
+    const uid=String(req.query.uid||'').trim();
+    if(!isSafeUid(uid)) return res.status(400).json({ok:false,error:'invalid-uid'});
+    if(!db) return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const [p,u]=await Promise.all([db.ref(`profiles/${uid}`).once('value'),db.ref(`users/${uid}`).once('value')]);
+    const root=p.val()||{}, profile=root.profile||{}, user=u.val()||{}, up=user.profile||{};
+    return res.json({ok:true,profile:{name:String(profile.name||profile.walletName||user.walletName||up.name||''),avatarUrl:String(root.avatar||profile.avatarUrl||user.avatarUrl||up.avatarUrl||'')}});
+  } catch(e){console.error('[wallet-profile GET]',e.message);return res.status(500).json({ok:false,error:'wallet-profile-read-failed'});}
+});
+app.post('/api/user/wallet-profile', async (req,res)=>{
+  try {
+    const uid=String(req.body&&req.body.uid||'').trim();
+    if(!isSafeUid(uid)) return res.status(400).json({ok:false,error:'invalid-uid'});
+    if(!db) return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const name=req.body&&req.body.name!==undefined?String(req.body.name).trim():undefined;
+    const avatar=req.body&&req.body.avatarUrl!==undefined?String(req.body.avatarUrl).trim():undefined;
+    const up={};
+    if(name!==undefined){if(!name||name.length>50)return res.status(400).json({ok:false,error:'invalid-wallet-name'});up[`profiles/${uid}/profile/name`]=name;up[`profiles/${uid}/profile/walletName`]=name;up[`users/${uid}/walletName`]=name;up[`users/${uid}/profile/name`]=name;}
+    if(avatar!==undefined){if(avatar.length>2048||(avatar&&!/^(https:\/\/|\/assets\/)/i.test(avatar)))return res.status(400).json({ok:false,error:'invalid-avatar-url'});up[`profiles/${uid}/avatar`]=avatar||null;up[`profiles/${uid}/profile/avatarUrl`]=avatar||null;up[`users/${uid}/avatarUrl`]=avatar||null;up[`users/${uid}/profile/avatarUrl`]=avatar||null;}
+    if(!Object.keys(up).length)return res.status(400).json({ok:false,error:'no-profile-fields'});
+    up[`profiles/${uid}/updatedAt`]=now();await db.ref().update(up);return res.json({ok:true});
+  }catch(e){console.error('[wallet-profile POST]',e.message);return res.status(500).json({ok:false,error:'wallet-profile-save-failed'});}
+});
+app.get('/api/user/daily-state',async(req,res)=>{
+  try{
+    const uid=String(req.query.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const saved=await db.ref(`users/${uid}/dailyCheckinState`).once('value');if(saved.exists())return res.json({ok:true,state:saved.val()||{}});
+    const ledgerSnap=await db.ref(`users/${uid}/checkinRecords`).once('value');
+    const ledger=Object.values(ledgerSnap.val()||{}).sort((a,b)=>Number(a.timestamp||0)-Number(b.timestamp||0));
+    if(!ledger.length)return res.json({ok:true,state:null});
+    const recent=ledger.slice(-50),last=recent[recent.length-1]||{};
+    const df=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+    const tf=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true});
+    const day=Math.max(1,Math.min(7,Number(last.day)||1));
+    const state={currentDay:day>=7?1:day+1,lastCheckinDate:last.timestamp?df.format(new Date(Number(last.timestamp))):null,lastCheckinTime:Number(last.timestamp)||0,totalEarned:recent.reduce((s,r)=>s+(Number(r.amount)||0),0),checkedDays:day>=7?[]:Array.from({length:day},(_,i)=>i+1),checkinHistory:recent.slice().reverse().map(r=>({date:r.timestamp?df.format(new Date(Number(r.timestamp))):'--',time:r.time_us|| (r.timestamp?tf.format(new Date(Number(r.timestamp))):'--'),amount:Number(r.amount)||0,count:Number(r.day)||0}))};
+    await db.ref(`users/${uid}/dailyCheckinState`).set(state);return res.json({ok:true,state});
+  }catch(e){console.error('[daily-state GET]',e.message);return res.status(500).json({ok:false,error:'daily-state-read-failed'});}
+});
+app.post('/api/user/daily-state',async(req,res)=>{
+  try{
+    const uid=String(req.body&&req.body.uid||'').trim(),s=req.body&&req.body.state;
+    if(!isSafeUid(uid)||!s||typeof s!=='object'||Array.isArray(s))return res.status(400).json({ok:false,error:'invalid-daily-state'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const state={currentDay:Math.max(1,Math.min(7,Math.floor(Number(s.currentDay)||1))),lastCheckinDate:s.lastCheckinDate?String(s.lastCheckinDate).slice(0,32):null,lastCheckinTime:Number(s.lastCheckinTime)||0,totalEarned:Number(s.totalEarned)||0,checkedDays:Array.isArray(s.checkedDays)?s.checkedDays.map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=7):[],checkinHistory:Array.isArray(s.checkinHistory)?s.checkinHistory.slice(0,50).map(r=>({date:String(r.date||'').slice(0,32),time:String(r.time||'').slice(0,48),amount:Number(r.amount)||0,count:Math.max(0,Math.min(7,Number(r.count)||0))})):[]};
+    await db.ref(`users/${uid}/dailyCheckinState`).set(state);return res.json({ok:true});
+  }catch(e){console.error('[daily-state POST]',e.message);return res.status(500).json({ok:false,error:'daily-state-save-failed'});}
+});
+app.get('/api/user/lucky-history',async(req,res)=>{
+  try{
+    const uid=String(req.query.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const [rs,cs]=await Promise.all([db.ref(`users/${uid}/luckyWheelRecords`).once('value'),db.ref(`users/${uid}/rouletteSpinConsumed`).once('value')]);
+    const list=Object.values(rs.val()||{}).sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0)).slice(0,50);
+    return res.json({ok:true,list,consumedMarker:String(cs.val()||'')});
+  }catch(e){console.error('[lucky-history GET]',e.message);return res.status(500).json({ok:false,error:'lucky-history-read-failed'});}
+});
+app.post('/api/user/lucky-history',async(req,res)=>{
+  try{
+    const uid=String(req.body&&req.body.uid||'').trim();if(!isSafeUid(uid))return res.status(400).json({ok:false,error:'invalid-uid'});if(!db)return res.status(503).json({ok:false,error:'firebase-unavailable'});
+    const up={},item=req.body&&req.body.item;
+    if(item&&typeof item==='object'){const id=crypto.randomUUID();up[`users/${uid}/luckyWheelRecords/${id}`]={time:String(item.time||'').slice(0,80),label:String(item.label||'').slice(0,80),amount:Number(item.amount)||0,type:String(item.type||'').slice(0,32),timestamp:Number(item.timestamp)||now()};}
+    if(req.body&&req.body.consumedMarker!==undefined)up[`users/${uid}/rouletteSpinConsumed`]=String(req.body.consumedMarker||'').slice(0,80);
+    if(!Object.keys(up).length)return res.status(400).json({ok:false,error:'no-lucky-state'});await db.ref().update(up);return res.json({ok:true});
+  }catch(e){console.error('[lucky-history POST]',e.message);return res.status(500).json({ok:false,error:'lucky-history-save-failed'});}
+});
+
 
 app.listen(PORT, () => { console.log('🚀 Server running on', PORT); });
