@@ -922,16 +922,52 @@ app.post('/api/recovery/snapshot/restore',async(req,res)=>{
     const snap=await db.ref(`recovery/${phraseHash}`).once('value');
     if(!snap.exists())return res.status(404).json({ok:false,error:'recovery-phrase-not-found'});
     const record=snap.val()||{},backupSnapshot=record.snapshot||{};
-    if(!isSafeUid(String(record.userId||''))||backupSnapshot.uid!==record.userId||backupSnapshot.userExists===false){
+    const recoveredUid=String(record.userId||'');
+    if(!isSafeUid(recoveredUid)||backupSnapshot.uid!==recoveredUid||backupSnapshot.userExists===false){
       return res.status(409).json({ok:false,error:'recovery-backup-incomplete-contact-support'});
     }
-    // The phrase authorizes account recovery; Firebase remains the live source of truth.
-    // Older valid backups may not contain every newer snapshot field, so rebuild
-    // the complete current account instead of rejecting them as incomplete.
-    const snapshot=await buildXwAccountSnapshot(String(record.userId));
-    if(!snapshot)return res.status(404).json({ok:false,error:'recovered-account-not-found'});
+    // A phrase is valid only while it is the account's currently active recovery credential.
+    // This prevents an old phrase from being accepted if an orphaned record remains.
+    const activeHashSnap=await db.ref(`users/${recoveredUid}/recoveryHash`).once('value');
+    if(String(activeHashSnap.val()||'').toLowerCase()!==phraseHash){
+      return res.status(401).json({ok:false,error:'recovery-phrase-revoked'});
+    }
+    // Firebase is the live source of truth. Rebuild every supported account category
+    // instead of restoring a stale browser-local copy of the original backup.
+    const snapshot=await buildXwAccountSnapshot(recoveredUid);
+    const requiredOrderTypes=['recharge','withdraw','buysell','swap','plan','loans'];
+    if(!snapshot||snapshot.userExists!==true||!Number.isFinite(Number(snapshot.balance))||
+       !snapshot.portfolio||typeof snapshot.portfolio!=='object'||
+       !snapshot.userData||typeof snapshot.userData!=='object'||
+       !snapshot.transfers||typeof snapshot.transfers!=='object'||
+       !snapshot.rewardState||typeof snapshot.rewardState!=='object'||
+       !snapshot.orders||requiredOrderTypes.some(type=>!Array.isArray(snapshot.orders[type]))||
+       !Array.isArray(snapshot.orders.transfers)){
+      return res.status(409).json({ok:false,error:'recovery-account-snapshot-incomplete'});
+    }
+    // Recovery must establish a real device session. The previous implementation
+    // returned account data but only set browser sessionStorage flags, so the next
+    // authenticated sync could not prove this device was authorized.
+    const sessionId=crypto.randomBytes(16).toString('hex');
+    const sessionToken=crypto.randomBytes(32).toString('hex');
+    const sessionRef=db.ref(`users/${recoveredUid}/deviceSessions/${sessionId}`);
+    await sessionRef.set({
+      status:'active',tokenHash:crypto.createHash('sha256').update(sessionToken).digest('hex'),
+      createdAt:Date.now(),lastSeenAt:Date.now(),label:String(req.body&&req.body.deviceLabel||'Mobile recovery device').slice(0,100),
+      userAgent:String(req.headers['user-agent']||'').slice(0,240),authMethod:'recovery-phrase'
+    });
+    const sessionCheck=await sessionRef.once('value');
+    const storedSession=sessionCheck.val()||{};
+    const expectedTokenHash=crypto.createHash('sha256').update(sessionToken).digest('hex');
+    if(storedSession.status!=='active'||storedSession.tokenHash!==expectedTokenHash){
+      await sessionRef.remove().catch(()=>{});
+      return res.status(503).json({ok:false,error:'recovery-device-session-not-saved'});
+    }
     res.set('Cache-Control','no-store');
-    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,snapshotVersion:Number(record.snapshotVersion||1)});
+    res.set('Pragma','no-cache');
+    return res.json({...snapshot,ok:true,userExists:true,restoredFromBackup:true,
+      snapshotVersion:Number(record.snapshotVersion||1),
+      deviceSession:{sessionId,sessionToken}});
   }catch(e){console.error('[XW recovery restore] failed:',String(e.message||e).slice(0,180));return res.status(500).json({ok:false,error:'recovery-restore-failed'});}
 });
 
