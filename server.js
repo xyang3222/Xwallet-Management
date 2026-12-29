@@ -1751,8 +1751,33 @@ app.get('/api/user/orders', async (req, res) => {
     const rows = await Promise.all(types.map(type=>queryOrdersForUser(type, uid)));
     const result = {};
     types.forEach((type,index)=>{ result[type] = sortByTimeDesc(rows[index]); });
-    const transferSnap = await db.ref(`users/${uid}/internalTransfers`).once('value');
-    result.transfers = transferSnap.exists() ? Object.entries(transferSnap.val() || {}).map(([key,row])=>({ ...row, orderId:row.orderId||row.transferId||key })).sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0)) : [];
+    const [transferSnap, userSnap, bonusSnap] = await Promise.all([
+      db.ref(`users/${uid}/internalTransfers`).once('value'),
+      db.ref(`users/${uid}`).once('value'),
+      db.ref('orders/bonus').once('value')
+    ]);
+    const transferRaw = transferSnap.exists() ? (transferSnap.val() || {}) : {};
+    result.transfers = Object.entries(transferRaw).filter(([,row])=>row).map(([key,row])=>({ ...row, orderId:row.orderId||row.transferId||key })).sort((a,b)=>Number(b.timestamp||0)-Number(a.timestamp||0));
+    const userData = userSnap.exists() ? (userSnap.val() || {}) : {};
+    const recordRows = (value, source) => {
+      if (Array.isArray(value)) return value.map((row,index)=>[String(index),row]);
+      return Object.entries(value || {});
+    };
+    result.checkins = recordRows(userData.checkinRecords, 'daily_checkin').filter(([,row])=>row && typeof row==='object').map(([id,row])=>({
+      ...row, id:row.id||row.orderId||id, timestamp:Number(row.timestamp||row.time||row.createdAt||0), source:'daily_checkin'
+    })).sort((a,b)=>b.timestamp-a.timestamp);
+    const wheelMap = new Map();
+    recordRows(userData.luckyWheelRecords, 'lucky_roulette').filter(([,row])=>row && typeof row==='object').forEach(([id,row])=>{
+      wheelMap.set(String(row.orderId||row.id||id),{...row,id:row.id||row.orderId||id,timestamp:Number(row.timestamp||row.time||row.createdAt||0),source:'lucky_roulette'});
+    });
+    const bonusRaw = bonusSnap.exists() ? bonusSnap.val() : {};
+    recordRows(bonusRaw, 'lucky_roulette').filter(([,row])=>row && typeof row==='object' &&
+      String(row.uid||row.userId||row.user||'')===uid && /lucky_wheel|roulette/i.test(String(row.type||row.source||''))).forEach(([id,row])=>{
+        const key=String(row.orderId||row.id||id);
+        if(!wheelMap.has(key))wheelMap.set(key,{...row,id:row.id||row.orderId||id,timestamp:Number(row.timestamp||row.time||row.createdAt||0),source:'lucky_roulette'});
+      });
+    result.roulette = Array.from(wheelMap.values()).sort((a,b)=>b.timestamp-a.timestamp);
+    res.set('Cache-Control','no-store');
     return res.json({ ok:true, ...result });
   } catch(e) {
     console.error('/api/user/orders error', e);
@@ -4321,14 +4346,14 @@ try {
       try {
         const kind = snap.key;
         const val = snap.val() || {};
-        Object.values(val).forEach(ord => { try { broadcastSSE({ type:'update', typeName: kind, order:ord }); } catch(e){} });
+        Object.values(val).forEach(ord => { try { const owner=String(ord&&(ord.userId||ord.user||ord.uid)||''); if(ord&&owner) broadcastSSE({ type:'update', typeName:kind, userId:owner, order:{...ord,userId:owner} }); } catch(e){} });
       } catch(e){}
     });
     ordersRef.on('child_added', (snap) => {
       try {
         const kind = snap.key;
         const val = snap.val() || {};
-        Object.values(val).forEach(ord => { try { broadcastSSE({ type: (kind === 'buysell' ? 'buysell' : 'new'), typeName: kind, order:ord }); } catch(e){} });
+        Object.values(val).forEach(ord => { try { const owner=String(ord&&(ord.userId||ord.user||ord.uid)||''); if(ord&&owner) broadcastSSE({ type:(kind==='buysell'?'buysell':'new'), typeName:kind, userId:owner, order:{...ord,userId:owner} }); } catch(e){} });
       } catch(e){}
     });
 
