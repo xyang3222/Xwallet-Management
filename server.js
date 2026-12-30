@@ -603,14 +603,8 @@ function broadcastSSE(payloadObj){
       }
       const eventName = payloadObj && payloadObj.type ? String(payloadObj.type) : null;
 
-      if (payloadObj && payloadObj.order) {
-        // Legacy order rows may store their owner in userId, user, or uid.
-        // Never broadcast an unowned order to a UID-scoped account stream.
-        const orderOwner = String(payloadObj.order.userId || payloadObj.order.user || payloadObj.order.uid || '').trim();
-        if (uid === null || uid === undefined) {
-          const ok = sendSSE(res, payload, eventName);
-          if (ok) toKeep.push(client);
-        } else if (orderOwner && String(uid) === orderOwner) {
+      if (payloadObj && payloadObj.order && payloadObj.order.userId) {
+        if (uid === null || uid === undefined || String(uid) === String(payloadObj.order.userId)) {
           const ok = sendSSE(res, payload, eventName);
           if (ok) toKeep.push(client);
         } else {
@@ -2837,6 +2831,24 @@ app.post('/api/order/withdraw', async (req, res) => {
     const curBal = snap.exists()
       ? safeNumber(snap.val().balance, 0)
       : 0;
+
+    // Verify the actual selected-coin holdings before accepting a withdrawal.
+    // Keep the existing USDT-equivalent balance deduction flow unchanged.
+    const selectedCoin = String(payload.coin || 'USDT').trim().toUpperCase();
+    if (selectedCoin !== 'USDT') {
+      const holdings = await calcPortfolio(userId);
+      const availableCoin = safeNumber(holdings[selectedCoin], 0);
+      if (availableCoin + 1e-12 < amountCoin) {
+        return res.status(400).json({
+          ok: false,
+          code: 'INSUFFICIENT_COIN_BALANCE',
+          error: 'Insufficient coin balance',
+          coin: selectedCoin,
+          available: availableCoin,
+          required: amountCoin
+        });
+      }
+    }
 
     // ✅ 用 USDT 校验余额
     if (curBal < estimateUSDT) {
