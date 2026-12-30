@@ -3271,6 +3271,32 @@ async function getCryptoAddressAdmin(req) {
   }
 }
 
+const CRYPTO_ADDRESS_NETWORKS = {
+  USDT:['TRC20','ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
+  USDC:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
+  BTC:['Bitcoin'], ETH:['ERC20','Arbitrum','Optimism','Base','Polygon','Avalanche C-Chain','Linea','zkSync Era'],
+  BNB:['BEP20','opBNB'], SOL:['Solana'], XRP:['XRP Ledger'], DOGE:['Dogecoin'], TRX:['TRON'],
+  LTC:['Litecoin'], BCH:['Bitcoin Cash'], ADA:['Cardano'], DOT:['Polkadot'], AVAX:['Avalanche C-Chain'],
+  POL:['Polygon'], TON:['TON'], XLM:['Stellar'], LINK:['ERC20','BEP20','Polygon','Arbitrum'],
+  SHIB:['ERC20','BEP20'], DAI:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base']
+};
+function isValidCryptoAddressForNetwork(network, address) {
+  const a = String(address || '').trim();
+  const n = String(network || '').toLowerCase();
+  if (['erc20','bep20','polygon','arbitrum','optimism','base','avalanche c-chain','linea','zksync era','opbnb'].includes(n)) return /^0x[a-fA-F0-9]{40}$/.test(a);
+  if (n === 'trc20' || n === 'tron') return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a);
+  if (n === 'bitcoin') return /^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(a);
+  if (n === 'solana') return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
+  if (n === 'xrp ledger') return /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(a);
+  if (n === 'dogecoin') return /^[DA9][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a);
+  if (n === 'litecoin') return /^(ltc1[ac-hj-np-z02-9]{11,71}|[LM3][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(a);
+  if (n === 'bitcoin cash') return /^(bitcoincash:)?(q|p)[a-z0-9]{40,60}$/i.test(a);
+  if (n === 'cardano') return /^addr1[0-9a-z]{40,100}$/i.test(a);
+  if (n === 'polkadot') return /^[1-9A-HJ-NP-Za-km-z]{40,50}$/.test(a);
+  if (n === 'ton') return /^(EQ|UQ)[A-Za-z0-9_-]{46}$/.test(a);
+  if (n === 'stellar') return /^G[A-Z2-7]{55}$/.test(a);
+  return false;
+}
 function normalizeCryptoAddressRecords(input) {
   if (!Array.isArray(input) || input.length > 500) throw new Error('invalid-address-list');
   const records = [];
@@ -3282,13 +3308,14 @@ function normalizeCryptoAddressRecords(input) {
     const coin = String(raw.coin || '').trim().toUpperCase();
     const network = String(raw.network || '').trim();
     const address = String(raw.address || '').trim();
-    if (!/^[A-Z0-9]{2,16}$/.test(coin)) throw new Error('invalid-coin');
-    if (!network || network.length > 40 || /[.#$\[\]\/]/.test(network)) throw new Error('invalid-network');
-    if (!address || address.length > 256 || /[\r\n]/.test(address)) throw new Error('invalid-address');
+    if (!Object.prototype.hasOwnProperty.call(CRYPTO_ADDRESS_NETWORKS, coin)) throw new Error('invalid-coin');
+    if (!CRYPTO_ADDRESS_NETWORKS[coin].includes(network)) throw new Error('invalid-network');
     if (!/^[a-zA-Z0-9_-]{8,80}$/.test(id) || seenIds.has(id)) throw new Error('invalid-address-id');
     seenIds.add(id);
     const enabled = raw.enabled === true;
     const isDefault = raw.isDefault === true;
+    if (enabled && (!address || address.length > 256 || /[\r\n]/.test(address) || !isValidCryptoAddressForNetwork(network, address))) throw new Error('invalid-address');
+    if (!enabled && address && (address.length > 256 || /[\r\n]/.test(address))) throw new Error('invalid-address');
     const pair = `${coin}::${network.toLowerCase()}`;
     if (enabled && isDefault) {
       if (defaultByPair.has(pair)) throw new Error('duplicate-default-address');
