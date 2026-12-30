@@ -6831,13 +6831,8 @@ document.addEventListener('click',function(e){var d=document.getElementById('the
   let cryptoAddressRows = [];
   const $ = id => document.getElementById(id);
   const COIN_NETWORKS = {
-    USDT:['TRC20','ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
-    USDC:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
-    BTC:['Bitcoin'], ETH:['ERC20','Arbitrum','Optimism','Base','Polygon','Avalanche C-Chain','Linea','zkSync Era'],
-    BNB:['BEP20','opBNB'], SOL:['Solana'], XRP:['XRP Ledger'], DOGE:['Dogecoin'], TRX:['TRON'],
-    LTC:['Litecoin'], BCH:['Bitcoin Cash'], ADA:['Cardano'], DOT:['Polkadot'], AVAX:['Avalanche C-Chain'],
-    POL:['Polygon'], TON:['TON'], XLM:['Stellar'], LINK:['ERC20','BEP20','Polygon','Arbitrum'],
-    SHIB:['ERC20','BEP20'], DAI:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base']
+    USDT:['TRC20','ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],USDC:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
+    BTC:['Bitcoin','Bitcoin Legacy','Bitcoin Taproot','TRC20','CDC BTC'],WBTC:['Bitcoin','ERC20'],STX:['Bitcoin'],ETH:['ERC20','Arbitrum','Optimism','Base','Polygon','Avalanche C-Chain','Linea','zkSync Era'],WETH:['ERC20'],BNB:['BEP20','opBNB','Solana','ERC20','TRC20'],WBNB:['BEP20','Solana','ERC20','TRC20'],BCH:['Bitcoin Cash'],WBT:['ERC20'],LINK:['ERC20','BEP20','Polygon','Arbitrum'],USDS:['ERC20'],SUSDS:['ERC20'],XLM:['Stellar'],HYBE:['ERC20'],WEETH:['ERC20'],XMR:['Monero'],CBBTC:['ERC20'],LTC:['Litecoin','TRC20','BEP20','ERC20'],SUI:['Sui'],AVA:['Avalanche C-Chain'],ZEC:['Zcash'],SHIB:['ERC20'],DAI:['ERC20','BEP20'],TON:['TON'],CRO:['Cronos'],XRP:['XRP Ledger'],SOL:['Solana'],TRX:['TRON'],DOGE:['Dogecoin'],WBETH:['ERC20'],LEO:['ERC20'],BSCUSD:['BEP20'],HYPE:['ERC20'],USDE:['ERC20','BEP20'],HBAR:['Hedera'],MNT:['ERC20'],PYUSD:['ERC20'],USDT0:['Solana'],SUSDE:['ERC20','Solana','BEP20'],DOT:['BEP20','Polkadot'],AAVE:['ERC20'],UNI:['BEP20'],USD1:['Solana','ERC20','BEP20'],TAO:['ERC20'],BGB:['ERC20'],OKB:['ERC20'],USDF:['XRC20'],XAUT:['ERC20','Solana'],NEAR:['BEP20'],BUIDL:['Solana','ERC20','BEP20'],ENA:['ERC20'],ASTER:['BEP20'],PEPE:['ERC20'],PI:['Solana'],ICP:['ERC20'],JITOSOL:['Solana'],RAIN:['Arbitrum'],PUMP:['Solana'],JLP:['Solana'],HTX:['TRC20','ERC20','BEP20'],SYRUPUSDC:['Solana','Arbitrum'],ONDO:['ERC20'],PAXG:['ERC20'],USDG:['ERC20'],KAS:['Kaspa'],WLD:['ERC20'],BFUSD:['Solana','BEP20'],USYC:['Solana','BEP20'],KCS:['BEP20','KCC','ERC20'],RLUSD:['ERC20'],QNT:['ERC20'],POL:['ERC20','Polygon'],RETH:['ERC20'],APT:['Aptos'],SKY:['ERC20'],ALGO:['Solana'],ARB:['Arbitrum','ERC20'],TRUMP:['Solana'],BNSOL:['Solana'],RSETH:['ERC20'],USDTB:['ERC20'],VET:['VeChain'],FIL:['BEP20','Filecoin'],ATOM:['Cosmos','BEP20'],FLR:['Flare'],FBTC:['BEP20'],M:['BEP20'],ADA:['Cardano'],MATIC:['Polygon'],AVAX:['Avalanche C-Chain'],OP:['Optimism'],RUNE:['Thorchain']
   };
   const COINS=Object.keys(COIN_NETWORKS);
   function esc(v){return String(v == null ? '' : v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -6872,8 +6867,8 @@ document.addEventListener('click',function(e){var d=document.getElementById('the
   window.saveCryptoAddressRows=async function(){
     if(typeof isSuperAdmin!=='function'||!isSuperAdmin()){message('仅超级管理员可以保存。',true);return false;}collect();
     const groups=new Set();for(const x of cryptoAddressRows){if(!COIN_NETWORKS[x.coin]||!COIN_NETWORKS[x.coin].includes(x.network)){message('币种与网络不匹配：'+x.coin+' / '+x.network,true);return false;}if(x.enabled&&!x.address){message('启用的地址不能为空：'+x.coin+' / '+x.network,true);return false;}if(x.enabled&&x.isDefault){const k=x.coin+'::'+x.network;if(groups.has(k)){message('同一币种和网络只能有一个默认地址。',true);return false;}groups.add(k);}}
-    try{const r=await fetch('/api/admin/crypto-deposit-addresses',{method:'PUT',headers:authHeaders(),body:JSON.stringify({assets:cryptoAddressRows})});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'保存失败');message('保存成功，共 '+j.count+' 条配置。前端将自动同步最新地址。');await loadCryptoAddressRows();return true;}
-    catch(e){message('保存失败：'+e.message,true);return false;}
+    try{const r=await fetch('/api/admin/crypto-deposit-addresses',{method:'PUT',headers:authHeaders(),body:JSON.stringify({assets:cryptoAddressRows})});const raw=await r.text();let j={};try{j=raw?JSON.parse(raw):{};}catch(_){j={error:raw||'invalid-server-response'};}if(!r.ok||!j.ok)throw new Error(j.error||('HTTP '+r.status));message('保存配置成功！本次保存 '+j.count+' 条，后台共 '+(j.total??j.count)+' 条。前端将自动同步。');await loadCryptoAddressRows();return true;}
+    catch(e){message('保存失败：'+(e&&e.message?e.message:'网络请求失败，请检查 Railway 服务和 API 地址。'),true);return false;}
   };
   window.updateCryptoAddressRow=async function(i){collect();const row=cryptoAddressRows[i];if(!row)return;if(!row.address){message('请先填写收款地址，再点击更新。',true);return;}await window.saveCryptoAddressRows();};
   document.addEventListener('DOMContentLoaded',function(){const btn=$('cryptoAddressManagerToggle');if(btn&&typeof isSuperAdmin==='function'&&isSuperAdmin())btn.style.display='inline-block';});

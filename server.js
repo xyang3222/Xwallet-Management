@@ -3272,20 +3272,21 @@ async function getCryptoAddressAdmin(req) {
 }
 
 const CRYPTO_ADDRESS_NETWORKS = {
-  USDT:['TRC20','ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
-  USDC:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
-  BTC:['Bitcoin'], ETH:['ERC20','Arbitrum','Optimism','Base','Polygon','Avalanche C-Chain','Linea','zkSync Era'],
-  BNB:['BEP20','opBNB'], SOL:['Solana'], XRP:['XRP Ledger'], DOGE:['Dogecoin'], TRX:['TRON'],
-  LTC:['Litecoin'], BCH:['Bitcoin Cash'], ADA:['Cardano'], DOT:['Polkadot'], AVAX:['Avalanche C-Chain'],
-  POL:['Polygon'], TON:['TON'], XLM:['Stellar'], LINK:['ERC20','BEP20','Polygon','Arbitrum'],
-  SHIB:['ERC20','BEP20'], DAI:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base']
+  USDT:['TRC20','ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'], USDC:['ERC20','BEP20','Polygon','Arbitrum','Optimism','Base','Avalanche C-Chain','Solana'],
+  BTC:['Bitcoin','Bitcoin Legacy','Bitcoin Taproot','TRC20','CDC BTC'], WBTC:['Bitcoin','ERC20'], STX:['Bitcoin'], ETH:['ERC20','Arbitrum','Optimism','Base','Polygon','Avalanche C-Chain','Linea','zkSync Era'], WETH:['ERC20'],
+  BNB:['BEP20','opBNB','Solana','ERC20','TRC20'], WBNB:['BEP20','Solana','ERC20','TRC20'], BCH:['Bitcoin Cash'], WBT:['ERC20'], LINK:['ERC20','BEP20','Polygon','Arbitrum'], USDS:['ERC20'], SUSDS:['ERC20'],
+  XLM:['Stellar'], HYBE:['ERC20'], WEETH:['ERC20'], XMR:['Monero'], CBBTC:['ERC20'], LTC:['Litecoin','TRC20','BEP20','ERC20'], SUI:['Sui'], AVA:['Avalanche C-Chain'], ZEC:['Zcash'], SHIB:['ERC20'], DAI:['ERC20','BEP20'],
+  TON:['TON'], CRO:['Cronos'], XRP:['XRP Ledger'], SOL:['Solana'], TRX:['TRON'], DOGE:['Dogecoin'], WBETH:['ERC20'], LEO:['ERC20'], BSCUSD:['BEP20'], HYPE:['ERC20'], USDE:['ERC20','BEP20'], HBAR:['Hedera'], MNT:['ERC20'], PYUSD:['ERC20'],
+  USDT0:['Solana'], SUSDE:['ERC20','Solana','BEP20'], DOT:['BEP20','Polkadot'], AAVE:['ERC20'], UNI:['BEP20'], USD1:['Solana','ERC20','BEP20'], TAO:['ERC20'], BGB:['ERC20'], OKB:['ERC20'], USDF:['XRC20'], XAUT:['ERC20','Solana'], NEAR:['BEP20'], BUIDL:['Solana','ERC20','BEP20'], ENA:['ERC20'], ASTER:['BEP20'], PEPE:['ERC20'], PI:['Solana'], ICP:['ERC20'], JITOSOL:['Solana'], RAIN:['Arbitrum'], PUMP:['Solana'], JLP:['Solana'], HTX:['TRC20','ERC20','BEP20'], SYRUPUSDC:['Solana','Arbitrum'], ONDO:['ERC20'], PAXG:['ERC20'], USDG:['ERC20'], KAS:['Kaspa'], WLD:['ERC20'], BFUSD:['Solana','BEP20'], USYC:['Solana','BEP20'], KCS:['BEP20','KCC','ERC20'], RLUSD:['ERC20'], QNT:['ERC20'], POL:['ERC20','Polygon'], RETH:['ERC20'], APT:['Aptos'], SKY:['ERC20'], ALGO:['Solana'], ARB:['Arbitrum','ERC20'], TRUMP:['Solana'], BNSOL:['Solana'], RSETH:['ERC20'], USDTB:['ERC20'], VET:['VeChain'], FIL:['BEP20','Filecoin'], ATOM:['Cosmos','BEP20'], FLR:['Flare'], FBTC:['BEP20'], M:['BEP20'],
+  ADA:['Cardano'], MATIC:['Polygon'], AVAX:['Avalanche C-Chain'], OP:['Optimism'], RUNE:['Thorchain'], KCS:['BEP20','KCC','ERC20']
 };
 function isValidCryptoAddressForNetwork(network, address) {
   const a = String(address || '').trim();
   const n = String(network || '').toLowerCase();
-  if (['erc20','bep20','polygon','arbitrum','optimism','base','avalanche c-chain','linea','zksync era','opbnb'].includes(n)) return /^0x[a-fA-F0-9]{40}$/.test(a);
+  if (['erc20','bep20','polygon','arbitrum','optimism','base','avalanche c-chain','linea','zksync era','opbnb','cronos','flare','vechain','xrc20','kcc'].includes(n)) return /^0x[a-fA-F0-9]{40}$/.test(a);
   if (n === 'trc20' || n === 'tron') return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a);
-  if (n === 'bitcoin') return /^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(a);
+  if (n === 'bitcoin' || n === 'bitcoin legacy') return /^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(a);
+  if (n === 'bitcoin taproot') return /^bc1p[ac-hj-np-z02-9]{50,60}$/.test(a);
   if (n === 'solana') return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
   if (n === 'xrp ledger') return /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(a);
   if (n === 'dogecoin') return /^[DA9][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a);
@@ -3295,6 +3296,17 @@ function isValidCryptoAddressForNetwork(network, address) {
   if (n === 'polkadot') return /^[1-9A-HJ-NP-Za-km-z]{40,50}$/.test(a);
   if (n === 'ton') return /^(EQ|UQ)[A-Za-z0-9_-]{46}$/.test(a);
   if (n === 'stellar') return /^G[A-Z2-7]{55}$/.test(a);
+  if (n === 'monero') return /^[48][1-9A-HJ-NP-Za-km-z]{94}$/.test(a);
+  if (n === 'zcash') return /^(t1|t3)[1-9A-HJ-NP-Za-km-z]{30,40}$/.test(a);
+  if (n === 'kaspa') return /^kaspa:[a-z0-9]{50,80}$/i.test(a);
+  if (n === 'aptos' || n === 'sui') return /^0x[0-9a-fA-F]{64}$/.test(a);
+  if (n === 'cosmos') return /^cosmos1[0-9a-z]{38}$/.test(a);
+  if (n === 'vechain') return /^0x[a-fA-F0-9]{40}$/.test(a);
+  if (n === 'filecoin') return /^f[0-9a-z]{30,60}$/i.test(a);
+  if (n === 'xrc20' || n === 'kcc' || n === 'cron os' || n === 'cron os' || n === 'cron os' || n === 'cron os') return /^0x[a-fA-F0-9]{40}$/.test(a);
+  if (n === 'cron os' || n === 'cron os') return /^0x[a-fA-F0-9]{40}$/.test(a);
+  if (n === 'thorchain') return /^thor1[0-9a-z]{35,45}$/.test(a);
+  if (n === 'cardano') return /^addr1[0-9a-z]{40,120}$/i.test(a);
   return false;
 }
 function normalizeCryptoAddressRecords(input) {
@@ -3326,9 +3338,47 @@ function normalizeCryptoAddressRecords(input) {
   return records;
 }
 
+const LEGACY_CRYPTO_DEPOSIT_ADDRESS_IMPORT = [{"id":"legacy_bnb","coin":"BNB","network":"BEP20","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_eth","coin":"ETH","network":"ERC20","address":"0xcEfCc8eaE0DA01d697b09e96c578E6eDD0d02fB4"},{"id":"legacy_bch","coin":"BCH","network":"Bitcoin Cash","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_wbt","coin":"WBT","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_wbtc","coin":"WBTC","network":"Bitcoin","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_link","coin":"LINK","network":"ERC20","address":"0xbAC1E9BF0d01856CB182e83Ea518BcB19D106721"},{"id":"legacy_usds","coin":"USDS","network":"ERC20","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_usdt_erc20","coin":"USDT","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usdt_bep20","coin":"USDT","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usdt_trc20","coin":"USDT","network":"TRC20","address":"TAWPccwuKNDUQYzhRt94SEtzyAzhweVdc2"},{"id":"legacy_weth","coin":"WETH","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_xlm","coin":"XLM","network":"Stellar","address":"GAAVFGFUGU5MGFNHZFQPEOD5GWSZIHGOVOQR7BQYKNTIA2ULCPIYDDDN"},{"id":"legacy_hybe","coin":"HYBE","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_weeth","coin":"WEETH","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_xmr","coin":"XMR","network":"Monero","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_cbbtc","coin":"CBBTC","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_ltc_trc20","coin":"LTC","network":"TRC20","address":"TXrurmnR5YumWH8bhfrweR3GfS3D6LSCW3"},{"id":"legacy_ltc_bep20","coin":"LTC","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_ltc_erc20","coin":"LTC","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_sui","coin":"SUI","network":"Sui","address":"0xa5a5dafd4bf20e1042bb7198f77ee3e79fa76b38f99a265aac1bff195f1eca79"},{"id":"legacy_ava","coin":"AVA","network":"Avalanche C-Chain","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_zec","coin":"ZEC","network":"Zcash","address":"t1NPsSu8eVQJRpR2USDjmNXsNYCvDJFpMuN"},{"id":"legacy_shib","coin":"SHIB","network":"ERC20","address":"0xbAC1E9BF0d01856CB182e83Ea518BcB19D106721"},{"id":"legacy_dai","coin":"DAI","network":"ERC20","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_susds","coin":"SUSDS","network":"ERC20","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_wlfi","coin":"WLFI","network":"ERC20","address":"0x23315f877bc476973db3773ca6b932d38eed71e9"},{"id":"legacy_ton","coin":"TON","network":"TON","address":"UQAAhOOLpup0aRHMwqVvUfG-69I3Qdv2Abpvhw0Qzct3Xknx"},{"id":"legacy_cro","coin":"CRO","network":"Cronos","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_btc_cdcbtc","coin":"BTC","network":"CDC BTC","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_btc_trc20","coin":"BTC","network":"TRC20","address":"TAWPccwuKNDUQYzhRt94SEtzyAzhweVdc2"},{"id":"legacy_btc_legacy","coin":"BTC","network":"Bitcoin Legacy","address":"1JbHj6Fd3Jo5tXAPFdv9LmU4EFRmudpfwZ"},{"id":"legacy_btc_taproot","coin":"BTC","network":"Bitcoin Taproot","address":"bc1psswqzpvetghu43d4rg0trpfqxkgaxu64umgml2ake9k4n0hrl2qs7xs9ss"},{"id":"legacy_xrp","coin":"XRP","network":"XRP Ledger","address":"0xbAC1E9BF0d01856CB182e83Ea518BcB19D106721"},{"id":"legacy_usdc","coin":"USDC","network":"ERC20","address":"0xbAC1E9BF0d01856CB182e83Ea518BcB19D106721"},{"id":"legacy_sol","coin":"SOL","network":"Solana","address":"0xbAC1E9BF0d01856CB182e83Ea518BcB19D106721"},{"id":"legacy_trx","coin":"TRX","network":"TRON","address":"0xbAC1E9BF0d01856CB182e83Ea518BcB19D106721"},{"id":"legacy_doge","coin":"DOGE","network":"Dogecoin","address":"TAWPccwuKNDUQYzhRt94SEtzyAzhweVdc2"},{"id":"legacy_wbeth_erc20","coin":"WBETH","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_leo_erc20","coin":"LEO","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_bsc_usd_bep20","coin":"BSC","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_hype","coin":"HYPE","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usde_erc20","coin":"USDE","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usde_bep20","coin":"USDE","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_hbar","coin":"HBAR","network":"Hedera","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_mnt","coin":"MNT","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_pyusd_erc20","coin":"PYUSD","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usdt0_solana","coin":"USDT0","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_susde_erc20","coin":"SUSDE","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_susde_solana","coin":"SUSDE","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_susde_bep20","coin":"SUSDE","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_dot_bep20","coin":"DOT","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_aave_erc20","coin":"AAVE","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_uni_bep20","coin":"UNI","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usd1_solana","coin":"USD1","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_usd1_erc20","coin":"USD1","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usd1_bep20","coin":"USD1","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_tao_erc20","coin":"TAO","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_bgb_erc20","coin":"BGB","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_okb_erc20","coin":"OKB","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usdf_xrc20","coin":"USDF","network":"XRC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_xaut_erc20","coin":"XAUT","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_xaut_solana","coin":"XAUT","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_near_bep20","coin":"NEAR","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_buidl_solana","coin":"BUIDL","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_buidl_erc20","coin":"BUIDL","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_buidl_bep20","coin":"BUIDL","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_ena_erc20","coin":"ENA","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_aster_bep20","coin":"ASTER","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_pepe_erc20","coin":"PEPE","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_pi_solana","coin":"PI","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_icp_erc20","coin":"ICP","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_jitosol_solana","coin":"JITOSOL","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_rain_arbitrum","coin":"RAIN","network":"Arbitrum","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_pump","coin":"PUMP","network":"ERC20","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_jlp_solana","coin":"JLP","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_htx_trc20","coin":"HTX","network":"TRC20","address":"TXrurmnR5YumWH8bhfrweR3GfS3D6LSCW3"},{"id":"legacy_htx_erc20","coin":"HTX","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_htx_bep20","coin":"HTX","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_syrupusdc_solana","coin":"SYRUPUSDC","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_syrupusdc_arbitrum","coin":"SYRUPUSDC","network":"Arbitrum","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_ondo_erc20","coin":"ONDO","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_paxg_erc20","coin":"PAXG","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usdg_erc20","coin":"USDG","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_kas_kaspa","coin":"KAS","network":"Kaspa","address":"kaspa:qqrqgnkx3aas8q8kfrl4fn5hs0fvmk0u976j3njx3vcyrfahdle9vyn668eur"},{"id":"legacy_wld_erc20","coin":"WLD","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_bfusd_solana","coin":"BFUSD","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_usyc_solana","coin":"USYC","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_bfusd_bep20","coin":"BFUSD","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_kcs_bep20","coin":"KCS","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_kcs_kcc","coin":"KCS","network":"KCC","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_kcs_erc20","coin":"KCS","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usyc_bep20","coin":"USYC","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_rlusd_erc20","coin":"RLUSD","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_qnt_erc20","coin":"QNT","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_pol_erc20","coin":"POL","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_pol_polygon","coin":"POL","network":"Polygon","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_reth_erc20","coin":"RETH","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_apt_aptos","coin":"APT","network":"Aptos","address":"0x1c982dd2c074cbfe48bb2e75386c873c1e68304e6b80491b3ffebe3b03c10d1a"},{"id":"legacy_sky_erc20","coin":"SKY","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_wbnb_solana","coin":"WBNB","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_wbnb_erc20","coin":"WBNB","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_wbnb_trc20","coin":"WBNB","network":"TRC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_algo_solana","coin":"ALGO","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_arb_arbitrum","coin":"ARB","network":"Arbitrum","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_arb_erc20","coin":"ARB","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_trump_solana","coin":"TRUMP","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_bnsol_solana","coin":"BNSOL","network":"Solana","address":"79YNyNqjcWywH3n96rjF8L4fPYiPaE9sGqanTnKpdMYi"},{"id":"legacy_rseth_erc20","coin":"RSETH","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_usdtb_erc20","coin":"USDTB","network":"ERC20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_vet_vechain","coin":"VET","network":"VeChain","address":"0x7fBBA07a461421BA9d87d3CE89FbD4cEF6aa9e7a"},{"id":"legacy_fil_bep20","coin":"FIL","network":"BEP20","address":"f1bepzfyllibsopxhsmiqfpupdocq23ayqkcsqjra"},{"id":"legacy_atom_cosmos","coin":"ATOM","network":"Cosmos","address":"cosmos15cacv5f2e9jwma58pqmcl6aglwgrh3dzm26vnn"},{"id":"legacy_atom_bep20","coin":"ATOM","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_flr_flare","coin":"FLR","network":"Flare","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_fbtc_bep20","coin":"FBTC","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"},{"id":"legacy_m_bep20","coin":"M","network":"BEP20","address":"0x0Fd3f742856886277ddf9AF4C268C377F2230CB3"}];
+async function ensureLegacyCryptoDepositAddressesImported() {
+  if (!db) return;
+  const markerRef = db.ref('settings/cryptoDepositAddressesLegacyImportV1');
+  const markerSnap = await markerRef.once('value');
+  if (markerSnap.val() === true) return;
+  const ref = db.ref('settings/cryptoDepositAddresses');
+  const snap = await ref.once('value');
+  const existing = snap.val() || {};
+  const merged = {...existing};
+  let added = 0;
+  // Preserve old records, but automatically disable records whose current coin/network/address combination is invalid.
+  for (const [id, record] of Object.entries(merged)) {
+    if (!record || typeof record !== 'object' || record.enabled !== true) continue;
+    const coin = String(record.coin || '').toUpperCase();
+    const network = String(record.network || '');
+    const address = String(record.address || '');
+    const supported = Object.prototype.hasOwnProperty.call(CRYPTO_ADDRESS_NETWORKS, coin) && CRYPTO_ADDRESS_NETWORKS[coin].includes(network);
+    if (!supported || !isValidCryptoAddressForNetwork(network, address)) merged[id] = {...record, enabled:false, isDefault:false, validationStatus:'needs-review'};
+  }
+  const defaultPairs = new Set(Object.values(merged).filter(x=>x&&x.enabled===true&&x.isDefault===true).map(x=>String(x.coin||'').toUpperCase()+'::'+String(x.network||'').toLowerCase()));
+  for (const raw of LEGACY_CRYPTO_DEPOSIT_ADDRESS_IMPORT) {
+    if (merged[raw.id]) continue;
+    const supported = Object.prototype.hasOwnProperty.call(CRYPTO_ADDRESS_NETWORKS, raw.coin) && CRYPTO_ADDRESS_NETWORKS[raw.coin].includes(raw.network);
+    const valid = supported && isValidCryptoAddressForNetwork(raw.network, raw.address);
+    const pair = raw.coin+'::'+raw.network.toLowerCase();
+    const makeDefault = !!valid && !defaultPairs.has(pair);
+    if (makeDefault) defaultPairs.add(pair);
+    // Preserve every supplied address, but only expose the first format-valid address per coin/network as default.
+    merged[raw.id] = {...raw, enabled:!!valid, isDefault:makeDefault, importedFrom:'legacy-frontend-config', validationStatus:valid?'format-valid':'needs-review', updatedAt:now()};
+    added++;
+  }
+  await ref.set(merged);
+  await markerRef.set(true);
+  console.log('[crypto-addresses] imported legacy address records:', added);
+}
+
 // Public read: only enabled, administrator-selected default addresses are exposed.
 app.get('/api/public/deposit-addresses', async (_req, res) => {
   try {
+    await ensureLegacyCryptoDepositAddressesImported();
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable', assets:[] });
     const snap = await db.ref('settings/cryptoDepositAddresses').once('value');
     const records = Object.values(snap.val() || {}).filter(x => x && x.enabled === true && x.isDefault === true)
@@ -3344,6 +3394,7 @@ app.get('/api/public/deposit-addresses', async (_req, res) => {
 
 app.get('/api/admin/crypto-deposit-addresses', async (req, res) => {
   try {
+    await ensureLegacyCryptoDepositAddressesImported();
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     const adminAuth = await getCryptoAddressAdmin(req);
     if (!adminAuth.ok) return res.status(adminAuth.status).json({ ok:false, error:'super-admin-required' });
@@ -3358,6 +3409,7 @@ app.get('/api/admin/crypto-deposit-addresses', async (req, res) => {
 
 app.put('/api/admin/crypto-deposit-addresses', async (req, res) => {
   try {
+    await ensureLegacyCryptoDepositAddressesImported();
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     const adminAuth = await getCryptoAddressAdmin(req);
     if (!adminAuth.ok) return res.status(adminAuth.status).json({ ok:false, error:'super-admin-required' });
@@ -3365,7 +3417,7 @@ app.put('/api/admin/crypto-deposit-addresses', async (req, res) => {
     const payload = {};
     for (const item of records) payload[item.id] = { ...item, updatedBy:adminAuth.adminId };
     await db.ref('settings/cryptoDepositAddresses').set(payload);
-    return res.json({ ok:true, count:records.length });
+    return res.json({ ok:true, count:records.length, total:records.length, message:'saved' });
   } catch (error) {
     const clientError = ['invalid-address-list','invalid-coin','invalid-network','invalid-address','invalid-address-id','duplicate-default-address'].includes(error.message);
     if (!clientError) console.error('[crypto-addresses] admin save failed:', error.message);
