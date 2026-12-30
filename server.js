@@ -3247,6 +3247,106 @@ async function isValidAdminToken(token){
 }
 
 
+/* ---------------------------------------------------------
+   Crypto deposit address management (isolated feature)
+   Firebase path: settings/cryptoDepositAddresses
+--------------------------------------------------------- */
+async function getCryptoAddressAdmin(req) {
+  const auth = String(req.headers.authorization || '');
+  if (!auth.startsWith('Bearer ')) return { ok:false, status:403 };
+  const token = auth.slice(7).trim();
+  if (!await isValidAdminToken(token)) return { ok:false, status:403 };
+  try {
+    const tokenSnap = await db.ref(`admins_by_token/${token}`).once('value');
+    const tokenRecord = tokenSnap.val() || {};
+    const adminId = String(tokenRecord.id || '');
+    if (!adminId) return { ok:false, status:403 };
+    const adminSnap = await db.ref(`admins/${adminId}`).once('value');
+    const adminRecord = adminSnap.val() || {};
+    if (adminRecord.isSuper !== true || adminRecord.isActive === false) return { ok:false, status:403 };
+    return { ok:true, adminId };
+  } catch (error) {
+    console.error('[crypto-addresses] admin verification failed:', error.message);
+    return { ok:false, status:403 };
+  }
+}
+
+function normalizeCryptoAddressRecords(input) {
+  if (!Array.isArray(input) || input.length > 500) throw new Error('invalid-address-list');
+  const records = [];
+  const seenIds = new Set();
+  const defaultByPair = new Set();
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = String(raw.id || crypto.randomUUID()).trim();
+    const coin = String(raw.coin || '').trim().toUpperCase();
+    const network = String(raw.network || '').trim();
+    const address = String(raw.address || '').trim();
+    if (!/^[A-Z0-9]{2,16}$/.test(coin)) throw new Error('invalid-coin');
+    if (!network || network.length > 40 || /[.#$\[\]\/]/.test(network)) throw new Error('invalid-network');
+    if (!address || address.length > 256 || /[\r\n]/.test(address)) throw new Error('invalid-address');
+    if (!/^[a-zA-Z0-9_-]{8,80}$/.test(id) || seenIds.has(id)) throw new Error('invalid-address-id');
+    seenIds.add(id);
+    const enabled = raw.enabled === true;
+    const isDefault = raw.isDefault === true;
+    const pair = `${coin}::${network.toLowerCase()}`;
+    if (enabled && isDefault) {
+      if (defaultByPair.has(pair)) throw new Error('duplicate-default-address');
+      defaultByPair.add(pair);
+    }
+    records.push({ id, coin, network, address, enabled, isDefault: enabled && isDefault, updatedAt: now() });
+  }
+  return records;
+}
+
+// Public read: only enabled, administrator-selected default addresses are exposed.
+app.get('/api/public/deposit-addresses', async (_req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable', assets:[] });
+    const snap = await db.ref('settings/cryptoDepositAddresses').once('value');
+    const records = Object.values(snap.val() || {}).filter(x => x && x.enabled === true && x.isDefault === true)
+      .map(x => ({ coin:String(x.coin || '').toUpperCase(), network:String(x.network || ''), address:String(x.address || '') }))
+      .filter(x => x.coin && x.network && x.address);
+    res.set('Cache-Control', 'no-store');
+    return res.json({ ok:true, assets:records });
+  } catch (error) {
+    console.error('[crypto-addresses] public read failed:', error.message);
+    return res.status(500).json({ ok:false, error:'deposit-address-read-failed', assets:[] });
+  }
+});
+
+app.get('/api/admin/crypto-deposit-addresses', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const adminAuth = await getCryptoAddressAdmin(req);
+    if (!adminAuth.ok) return res.status(adminAuth.status).json({ ok:false, error:'super-admin-required' });
+    const snap = await db.ref('settings/cryptoDepositAddresses').once('value');
+    const assets = Object.values(snap.val() || {}).filter(Boolean);
+    return res.json({ ok:true, assets });
+  } catch (error) {
+    console.error('[crypto-addresses] admin read failed:', error.message);
+    return res.status(500).json({ ok:false, error:'deposit-address-read-failed' });
+  }
+});
+
+app.put('/api/admin/crypto-deposit-addresses', async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
+    const adminAuth = await getCryptoAddressAdmin(req);
+    if (!adminAuth.ok) return res.status(adminAuth.status).json({ ok:false, error:'super-admin-required' });
+    const records = normalizeCryptoAddressRecords(req.body && req.body.assets);
+    const payload = {};
+    for (const item of records) payload[item.id] = { ...item, updatedBy:adminAuth.adminId };
+    await db.ref('settings/cryptoDepositAddresses').set(payload);
+    return res.json({ ok:true, count:records.length });
+  } catch (error) {
+    const clientError = ['invalid-address-list','invalid-coin','invalid-network','invalid-address','invalid-address-id','duplicate-default-address'].includes(error.message);
+    if (!clientError) console.error('[crypto-addresses] admin save failed:', error.message);
+    return res.status(clientError ? 400 : 500).json({ ok:false, error:clientError ? error.message : 'deposit-address-save-failed' });
+  }
+});
+
+
 
 /* ---------------------------------------------------------
    Admin create/login (kept)

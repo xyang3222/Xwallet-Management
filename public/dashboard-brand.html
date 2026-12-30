@@ -1063,6 +1063,24 @@ body[data-theme="eyecare"] .theme-dropdown .theme-menu .theme-opt:hover{backgrou
 </label>
       </div>
 
+      <div style="margin:12px 0 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="primary" id="cryptoAddressManagerToggle" type="button" onclick="toggleCryptoAddressManager()" style="display:none">收款地址管理</button>
+      </div>
+      <section id="cryptoAddressManager" style="display:none;margin:0 0 18px;padding:16px;border:1px solid #365477;border-radius:10px;background:rgba(10,25,48,.45)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+          <div><strong style="font-size:16px">Crypto Deposit Address Settings</strong><div style="font-size:12px;color:#9db2ce;margin-top:4px">每个币种 / 网络可配置多个地址；每组只能有一个启用的默认地址。</div></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="primary" type="button" onclick="addCryptoAddressRow()">＋ 新增地址</button><button class="primary" type="button" onclick="loadCryptoAddressRows()">刷新</button><button class="primary" type="button" onclick="saveCryptoAddressRows()">保存配置</button></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;margin:10px 0">
+          <textarea id="cryptoAddressBatchInput" rows="3" placeholder="批量添加：每行填写 币种,网络,收款地址
+例如：USDT,TRC20,T...
+BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2ff;border:1px solid #365477;border-radius:6px;padding:8px"></textarea>
+          <button class="primary" type="button" onclick="batchAddCryptoAddressRows()">批量添加</button>
+        </div>
+        <div style="overflow-x:auto"><table class="table" style="min-width:760px"><thead><tr><th>币种</th><th>网络</th><th>收款地址</th><th>启用</th><th>默认</th><th>操作</th></tr></thead><tbody id="cryptoAddressRows"><tr><td colspan="6" class="small">点击刷新加载配置</td></tr></tbody></table></div>
+        <div id="cryptoAddressManagerMessage" style="font-size:12px;color:#9db2ce;margin-top:8px"></div>
+      </section>
+
       <table class="table">
         <thead><tr><th></th><th>订单/会员/钱包</th><th>时间</th><th>用户ID</th><th>类型</th><th>货币数量</th><th>币种</th><th>估算 USDT</th><th>wallet</th><th>IP</th><th>状态</th><th>操作</th><th>操作人</th><th>备注</th><th>详情</th></tr></thead>
         <tbody id="r_table"><tr><td colspan="15" class="small">点击搜索加载数据</td></tr></tbody>
@@ -6805,6 +6823,60 @@ document.addEventListener('click',function(e){var d=document.getElementById('the
 
   function onMouseMove(e) { mouseX = e.clientX; mouseY = e.clientY; }
   function onMouseLeave() { mouseX = -9999; mouseY = -9999; }
+})();
+</script>
+
+<script id="xw-crypto-deposit-address-admin">
+(function(){
+  let cryptoAddressRows = [];
+  const $ = id => document.getElementById(id);
+  function esc(v){return String(v == null ? '' : v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+  function message(text, bad){ const el=$('cryptoAddressManagerMessage'); if(el){el.textContent=text;el.style.color=bad?'#ff7777':'#9bd6ad';} }
+  window.toggleCryptoAddressManager = async function(){
+    if(typeof isSuperAdmin!=='function'||!isSuperAdmin()){message('仅超级管理员可以管理收款地址。',true);return;}
+    const panel=$('cryptoAddressManager'); if(!panel)return;
+    const opening=panel.style.display==='none'; panel.style.display=opening?'block':'none';
+    if(opening) await window.loadCryptoAddressRows();
+  };
+  window.loadCryptoAddressRows = async function(){
+    if(typeof isSuperAdmin!=='function'||!isSuperAdmin()){message('仅超级管理员可以管理收款地址。',true);return;}
+    try{
+      const r=await fetch('/api/admin/crypto-deposit-addresses',{headers:authHeaders()}); const j=await r.json();
+      if(!r.ok||!j.ok)throw new Error(j.error||'读取失败');
+      cryptoAddressRows=(j.assets||[]).map(x=>({id:x.id,coin:x.coin,network:x.network,address:x.address,enabled:x.enabled===true,isDefault:x.isDefault===true}));
+      render(); message('已加载 '+cryptoAddressRows.length+' 条地址配置。');
+    }catch(e){message('加载失败：'+e.message,true);}
+  };
+  function render(){
+    const body=$('cryptoAddressRows'); if(!body)return;
+    if(!cryptoAddressRows.length){body.innerHTML='<tr><td colspan="6" class="small">暂无地址配置，请点击“新增地址”。</td></tr>';return;}
+    body.innerHTML=cryptoAddressRows.map((x,i)=>`<tr data-index="${i}"><td><input data-field="coin" value="${esc(x.coin)}" maxlength="16" style="width:90px"></td><td><input data-field="network" value="${esc(x.network)}" maxlength="40" style="width:120px"></td><td><input data-field="address" value="${esc(x.address)}" maxlength="256" style="min-width:280px;width:100%"></td><td><input data-field="enabled" type="checkbox" ${x.enabled?'checked':''}></td><td><input data-field="isDefault" type="radio" name="cryptoDefault_${i}" ${x.isDefault?'checked':''} onchange="setCryptoAddressDefault(${i})"></td><td><button class="danger" type="button" onclick="removeCryptoAddressRow(${i})">删除</button></td></tr>`).join('');
+    // Radio groups are per row in markup; default uniqueness is enforced on save by pair.
+    body.querySelectorAll('tr').forEach((tr,i)=>{tr.querySelector('[data-field="isDefault"]').name='cryptoDefault_'+String(cryptoAddressRows[i].coin||'').toUpperCase()+'_'+String(cryptoAddressRows[i].network||'').toLowerCase().replace(/[^a-z0-9]/g,'_');});
+  }
+  function collect(){
+    const body=$('cryptoAddressRows'); if(!body)return;
+    body.querySelectorAll('tr[data-index]').forEach(tr=>{const i=Number(tr.dataset.index);const row=cryptoAddressRows[i];if(!row)return;row.coin=tr.querySelector('[data-field="coin"]').value.trim().toUpperCase();row.network=tr.querySelector('[data-field="network"]').value.trim();row.address=tr.querySelector('[data-field="address"]').value.trim();row.enabled=tr.querySelector('[data-field="enabled"]').checked;row.isDefault=tr.querySelector('[data-field="isDefault"]').checked;});
+  }
+  window.setCryptoAddressDefault=function(index){collect();const row=cryptoAddressRows[index];if(!row)return;cryptoAddressRows.forEach(x=>{if(String(x.coin).toUpperCase()===String(row.coin).toUpperCase()&&String(x.network).toLowerCase()===String(row.network).toLowerCase())x.isDefault=false;});row.isDefault=true;render();};
+  window.addCryptoAddressRow=function(){collect();cryptoAddressRows.push({id:'addr_'+Date.now()+'_'+Math.random().toString(36).slice(2,9),coin:'USDT',network:'TRC20',address:'',enabled:true,isDefault:!cryptoAddressRows.some(x=>x.coin==='USDT'&&x.network==='TRC20'&&x.enabled&&x.isDefault)});render();};
+  window.batchAddCryptoAddressRows=function(){
+    collect();const box=$('cryptoAddressBatchInput');const lines=String(box&&box.value||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);let added=0;
+    for(const line of lines){const parts=line.split(',');if(parts.length<3)continue;const coin=parts.shift().trim().toUpperCase();const network=parts.shift().trim();const address=parts.join(',').trim();if(!/^[A-Z0-9]{2,16}$/.test(coin)||!network||!address)continue;const hasDefault=cryptoAddressRows.some(x=>String(x.coin).toUpperCase()===coin&&String(x.network).toLowerCase()===network.toLowerCase()&&x.enabled&&x.isDefault);cryptoAddressRows.push({id:'addr_'+Date.now()+'_'+Math.random().toString(36).slice(2,9),coin,network,address,enabled:true,isDefault:!hasDefault});added++;}
+    render();if(box)box.value='';message('批量添加 '+added+' 条；请检查默认地址后点击保存配置。',added===0);
+  };
+  window.removeCryptoAddressRow=function(i){collect();cryptoAddressRows.splice(i,1);render();};
+  window.saveCryptoAddressRows=async function(){
+    if(typeof isSuperAdmin!=='function'||!isSuperAdmin()){message('仅超级管理员可以保存。',true);return;}
+    collect();
+    const groups=new Set(); for(const x of cryptoAddressRows){if(x.enabled&&x.isDefault){const k=x.coin.toUpperCase()+'::'+x.network.toLowerCase();if(groups.has(k)){message('同一币种和网络只能有一个默认地址。',true);return;}groups.add(k);}}
+    try{const r=await fetch('/api/admin/crypto-deposit-addresses',{method:'PUT',headers:authHeaders(),body:JSON.stringify({assets:cryptoAddressRows})});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'保存失败');message('保存成功，共 '+j.count+' 条配置。前端将在下一次读取时同步。');await loadCryptoAddressRows();}
+    catch(e){message('保存失败：'+e.message,true);}
+  };
+  document.addEventListener('DOMContentLoaded',function(){const btn=$('cryptoAddressManagerToggle');if(btn&&typeof isSuperAdmin==='function'&&isSuperAdmin())btn.style.display='inline-block';});
+  // dashboard-brand scripts may execute after DOMContentLoaded.
+  const reveal=()=>{const btn=$('cryptoAddressManagerToggle');if(btn&&typeof isSuperAdmin==='function'&&isSuperAdmin())btn.style.display='inline-block';};
+  reveal();setTimeout(reveal,0);
 })();
 </script>
 
