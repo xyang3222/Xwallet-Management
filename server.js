@@ -3321,12 +3321,17 @@ function normalizeCryptoAddressRecords(input) {
     const network = String(raw.network || '').trim();
     const address = String(raw.address || '').trim();
     if (!Object.prototype.hasOwnProperty.call(CRYPTO_ADDRESS_NETWORKS, coin)) throw new Error('invalid-coin');
-    if (!CRYPTO_ADDRESS_NETWORKS[coin].includes(network)) throw new Error('invalid-network');
+    // Built-in networks remain listed as before; super-admins may also save a custom network name.
+    if (!network || network.length > 48 || /[\r\n<>]/.test(network)) throw new Error('invalid-network');
     if (!/^[a-zA-Z0-9_-]{8,80}$/.test(id) || seenIds.has(id)) throw new Error('invalid-address-id');
     seenIds.add(id);
     const enabled = raw.enabled === true;
     const isDefault = raw.isDefault === true;
-    if (enabled && (!address || address.length > 256 || /[\r\n]/.test(address) || !isValidCryptoAddressForNetwork(network, address))) throw new Error('invalid-address');
+    const knownNetwork = CRYPTO_ADDRESS_NETWORKS[coin].includes(network);
+    const addressFormatValid = knownNetwork
+      ? isValidCryptoAddressForNetwork(network, address)
+      : /^[A-Za-z0-9:_-]{8,256}$/.test(address);
+    if (enabled && (!address || address.length > 256 || /[\r\n]/.test(address) || !addressFormatValid)) throw new Error('invalid-address');
     if (!enabled && address && (address.length > 256 || /[\r\n]/.test(address))) throw new Error('invalid-address');
     const pair = `${coin}::${network.toLowerCase()}`;
     if (enabled && isDefault) {

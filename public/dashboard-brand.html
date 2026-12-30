@@ -6838,7 +6838,17 @@ document.addEventListener('click',function(e){var d=document.getElementById('the
   function esc(v){return String(v == null ? '' : v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function message(text,bad){const el=$('cryptoAddressManagerMessage');if(el){el.textContent=text;el.style.color=bad?'#ff7777':'#9bd6ad';}}
   function coinOptions(value){return COINS.map(c=>`<option value="${c}" ${c===value?'selected':''}>${c}</option>`).join('');}
-  function networkOptions(coin,value){return (COIN_NETWORKS[coin]||[]).map(n=>`<option value="${esc(n)}" ${n===value?'selected':''}>${esc(n)}</option>`).join('');}
+  function networkOptions(coin,value){
+    const known=COIN_NETWORKS[coin]||[];
+    const current=value && !known.includes(value) ? [value] : [];
+    return '<option value="" '+(!value?'selected':'')+'>请选择网络</option>'+
+      [...current,...known].map(n=>`<option value="${esc(n)}" ${n===value?'selected':''}>${esc(n)}</option>`).join('')+
+      '<option value="__custom__">＋ 自定义网络…</option>';
+  }
+  function showAddressResult(text,bad){
+    if(typeof showCenterNotify==='function') showCenterNotify(text,bad?'error':'success',4200);
+    else message(text,bad);
+  }
   window.toggleCryptoAddressManager=async function(){
     if(typeof isSuperAdmin!=='function'||!isSuperAdmin()){message('仅超级管理员可以管理收款地址。',true);return;}
     const panel=$('cryptoAddressManager');if(!panel)return;const opening=panel.style.display==='none';panel.style.display=opening?'block':'none';if(opening)await window.loadCryptoAddressRows();
@@ -6851,26 +6861,38 @@ document.addEventListener('click',function(e){var d=document.getElementById('the
   function render(){
     const body=$('cryptoAddressRows');if(!body)return;
     if(!cryptoAddressRows.length){body.innerHTML='<tr><td colspan="6" class="small">暂无地址配置，请点击“新增地址”。</td></tr>';return;}
-    body.innerHTML=cryptoAddressRows.map((x,i)=>`<tr data-index="${i}"><td><select data-field="coin" onchange="changeCryptoAddressCoin(${i},this.value)" style="width:110px">${coinOptions(x.coin)}</select></td><td><select data-field="network" style="width:160px">${networkOptions(x.coin,x.network)}</select></td><td><input data-field="address" value="${esc(x.address)}" maxlength="256" placeholder="请输入与币种及网络匹配的地址" style="min-width:280px;width:100%"></td><td><input data-field="enabled" type="checkbox" ${x.enabled?'checked':''}></td><td><input data-field="isDefault" type="radio" name="cryptoDefault_${i}" ${x.isDefault?'checked':''} onchange="setCryptoAddressDefault(${i})"></td><td><div style="display:flex;gap:6px;justify-content:center"><button class="primary" type="button" onclick="updateCryptoAddressRow(${i})">更新</button><button class="danger" type="button" onclick="removeCryptoAddressRow(${i})">删除</button></div></td></tr>`).join('');
+    body.innerHTML=cryptoAddressRows.map((x,i)=>`<tr data-index="${i}"><td><select data-field="coin" onchange="changeCryptoAddressCoin(${i},this.value)" style="width:110px">${coinOptions(x.coin)}</select></td><td><select data-field="network" onchange="changeCryptoAddressNetwork(${i},this.value)" style="width:160px">${networkOptions(x.coin,x.network)}</select></td><td><input data-field="address" value="${esc(x.address)}" maxlength="256" placeholder="请输入与币种及网络匹配的地址" style="min-width:280px;width:100%"></td><td><input data-field="enabled" type="checkbox" ${x.enabled?'checked':''}></td><td><input data-field="isDefault" type="radio" name="cryptoDefault_${i}" ${x.isDefault?'checked':''} onchange="setCryptoAddressDefault(${i})"></td><td><div style="display:flex;gap:6px;justify-content:center"><button class="primary" type="button" onclick="updateCryptoAddressRow(${i})">更新</button><button class="danger" type="button" onclick="removeCryptoAddressRow(${i})">删除</button></div></td></tr>`).join('');
     body.querySelectorAll('tr[data-index]').forEach((tr,i)=>{const x=cryptoAddressRows[i];tr.querySelector('[data-field="isDefault"]').name='cryptoDefault_'+String(x.coin).toUpperCase()+'_'+String(x.network).toLowerCase().replace(/[^a-z0-9]/g,'_');});
   }
   function collect(){const body=$('cryptoAddressRows');if(!body)return;body.querySelectorAll('tr[data-index]').forEach(tr=>{const i=Number(tr.dataset.index),row=cryptoAddressRows[i];if(!row)return;row.coin=tr.querySelector('[data-field="coin"]').value;row.network=tr.querySelector('[data-field="network"]').value;row.address=tr.querySelector('[data-field="address"]').value.trim();row.enabled=tr.querySelector('[data-field="enabled"]').checked;row.isDefault=tr.querySelector('[data-field="isDefault"]').checked;});}
   window.changeCryptoAddressCoin=function(i,coin){collect();const row=cryptoAddressRows[i];if(!row)return;row.coin=coin;row.network=(COIN_NETWORKS[coin]||[])[0]||'';row.isDefault=!cryptoAddressRows.some((x,k)=>k!==i&&x.coin===coin&&x.network===row.network&&x.enabled&&x.isDefault);render();};
+  window.changeCryptoAddressNetwork=function(i,value){
+    const row=cryptoAddressRows[i];if(!row)return;
+    if(value==='__custom__'){
+      const entered=window.prompt('请输入网络名称（例如：自定义主网）',row.network||'');
+      if(entered===null){render();return;}
+      const custom=String(entered).trim();
+      if(!custom||custom.length>48||/[\r\n<>]/.test(custom)){showAddressResult('网络名称无效，请输入 1-48 个字符。',true);render();return;}
+      collect();row.network=custom;
+    }else{collect();row.network=value;}
+    row.isDefault=!!row.network&&!cryptoAddressRows.some((x,k)=>k!==i&&x.coin===row.coin&&x.network===row.network&&x.enabled&&x.isDefault);
+    render();
+  };
   window.setCryptoAddressDefault=function(i){collect();const row=cryptoAddressRows[i];if(!row)return;cryptoAddressRows.forEach(x=>{if(x.coin===row.coin&&x.network===row.network)x.isDefault=false;});row.isDefault=true;render();};
   window.addCryptoAddressRow=function(){collect();const coin='USDT',network='TRC20';cryptoAddressRows.push({id:'addr_'+Date.now()+'_'+Math.random().toString(36).slice(2,9),coin,network,address:'',enabled:true,isDefault:!cryptoAddressRows.some(x=>x.coin===coin&&x.network===network&&x.enabled&&x.isDefault)});render();};
   window.batchAddCryptoAddressRows=function(){
     collect();const box=$('cryptoAddressBatchInput');const lines=String(box&&box.value||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);let added=0,skipped=0;
-    for(const line of lines){const parts=line.split(',');if(parts.length<3){skipped++;continue;}const coin=parts.shift().trim().toUpperCase(),network=parts.shift().trim(),address=parts.join(',').trim();if(!COIN_NETWORKS[coin]||!COIN_NETWORKS[coin].includes(network)||!address){skipped++;continue;}const hasDefault=cryptoAddressRows.some(x=>x.coin===coin&&x.network===network&&x.enabled&&x.isDefault);cryptoAddressRows.push({id:'addr_'+Date.now()+'_'+Math.random().toString(36).slice(2,9),coin,network,address,enabled:true,isDefault:!hasDefault});added++;}
+    for(const line of lines){const parts=line.split(',');if(parts.length<3){skipped++;continue;}const coin=parts.shift().trim().toUpperCase(),network=parts.shift().trim(),address=parts.join(',').trim();if(!COIN_NETWORKS[coin]||!network||network.length>48||/[\r\n<>]/.test(network)||!address){skipped++;continue;}const hasDefault=cryptoAddressRows.some(x=>x.coin===coin&&x.network===network&&x.enabled&&x.isDefault);cryptoAddressRows.push({id:'addr_'+Date.now()+'_'+Math.random().toString(36).slice(2,9),coin,network,address,enabled:true,isDefault:!hasDefault});added++;}
     render();if(box)box.value='';message('批量添加 '+added+' 条，跳过 '+skipped+' 条无效数据；请检查后保存。',added===0);
   };
   window.removeCryptoAddressRow=function(i){collect();cryptoAddressRows.splice(i,1);render();};
   window.saveCryptoAddressRows=async function(){
     if(typeof isSuperAdmin!=='function'||!isSuperAdmin()){message('仅超级管理员可以保存。',true);return false;}collect();
-    const groups=new Set();for(const x of cryptoAddressRows){if(!COIN_NETWORKS[x.coin]||!COIN_NETWORKS[x.coin].includes(x.network)){message('币种与网络不匹配：'+x.coin+' / '+x.network,true);return false;}if(x.enabled&&!x.address){message('启用的地址不能为空：'+x.coin+' / '+x.network,true);return false;}if(x.enabled&&x.isDefault){const k=x.coin+'::'+x.network;if(groups.has(k)){message('同一币种和网络只能有一个默认地址。',true);return false;}groups.add(k);}}
-    try{const r=await fetch('/api/admin/crypto-deposit-addresses',{method:'PUT',headers:authHeaders(),body:JSON.stringify({assets:cryptoAddressRows})});const raw=await r.text();let j={};try{j=raw?JSON.parse(raw):{};}catch(_){j={error:raw||'invalid-server-response'};}if(!r.ok||!j.ok)throw new Error(j.error||('HTTP '+r.status));message('保存配置成功！本次保存 '+j.count+' 条，后台共 '+(j.total??j.count)+' 条。前端将自动同步。');await loadCryptoAddressRows();return true;}
-    catch(e){message('保存失败：'+(e&&e.message?e.message:'网络请求失败，请检查 Railway 服务和 API 地址。'),true);return false;}
+    const groups=new Set();for(const x of cryptoAddressRows){if(!COIN_NETWORKS[x.coin]||!x.network||x.network.length>48||/[\r\n<>]/.test(x.network)){showAddressResult('网络名称无效：'+x.coin+' / '+(x.network||'未选择网络'),true);return false;}if(x.enabled&&!x.address){showAddressResult('启用的地址不能为空：'+x.coin+' / '+x.network,true);return false;}if(x.enabled&&x.isDefault){const k=x.coin+'::'+x.network;if(groups.has(k)){showAddressResult('同一币种和网络只能有一个默认地址。',true);return false;}groups.add(k);}}
+    try{const r=await fetch('/api/admin/crypto-deposit-addresses',{method:'PUT',headers:authHeaders(),body:JSON.stringify({assets:cryptoAddressRows})});const raw=await r.text();let j={};try{j=raw?JSON.parse(raw):{};}catch(_){j={error:raw||'invalid-server-response'};}if(!r.ok||!j.ok)throw new Error(j.error||('HTTP '+r.status));showAddressResult('保存成功！本次保存 '+j.count+' 条，后台共 '+(j.total??j.count)+' 条。前端将自动同步。',false);await loadCryptoAddressRows();return true;}
+    catch(e){showAddressResult('保存失败：'+(e&&e.message?e.message:'网络请求失败，请检查 Railway 服务和 API 地址。'),true);return false;}
   };
-  window.updateCryptoAddressRow=async function(i){collect();const row=cryptoAddressRows[i];if(!row)return;if(!row.address){message('请先填写收款地址，再点击更新。',true);return;}await window.saveCryptoAddressRows();};
+  window.updateCryptoAddressRow=async function(i){collect();const row=cryptoAddressRows[i];if(!row)return;if(!row.address){showAddressResult('请先填写收款地址，再点击更新。',true);return;}await window.saveCryptoAddressRows();};
   document.addEventListener('DOMContentLoaded',function(){const btn=$('cryptoAddressManagerToggle');if(btn&&typeof isSuperAdmin==='function'&&isSuperAdmin())btn.style.display='inline-block';});
   const reveal=()=>{const btn=$('cryptoAddressManagerToggle');if(btn&&typeof isSuperAdmin==='function'&&isSuperAdmin())btn.style.display='inline-block';};reveal();setTimeout(reveal,0);
 })();
