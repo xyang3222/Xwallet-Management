@@ -3309,67 +3309,7 @@ function isValidCryptoAddressForNetwork(network, address) {
   if (n === 'cardano') return /^addr1[0-9a-z]{40,120}$/i.test(a);
   return false;
 }
-
-// Live network verification for enabled deposit addresses.
-// A successful RPC/API response is required; format-only checks never pass.
-const CRYPTO_NETWORK_RPC = {
-  'erc20':'https://ethereum-rpc.publicnode.com',
-  'bep20':'https://bsc-rpc.publicnode.com',
-  'polygon':'https://polygon-bor-rpc.publicnode.com',
-  'arbitrum':'https://arbitrum-one-rpc.publicnode.com',
-  'optimism':'https://optimism-rpc.publicnode.com',
-  'base':'https://base-rpc.publicnode.com',
-  'avalanche c-chain':'https://avalanche-c-chain-rpc.publicnode.com',
-  'linea':'https://linea-rpc.publicnode.com',
-  'zksync era':'https://zksync-era-rpc.publicnode.com',
-  'opbnb':'https://opbnb-mainnet-rpc.bnbchain.org',
-  'cronos':'https://evm.cronos.org',
-  'flare':'https://flare-api.flare.network/ext/C/rpc',
-  'kcc':'https://rpc-mainnet.kcc.network',
-  'xrc20':'https://rpc.xinfin.network'
-};
-async function verifyCryptoAddressOnNetwork(network, address) {
-  const n = String(network || '').trim().toLowerCase();
-  const a = String(address || '').trim();
-  const timeout = 10000;
-  try {
-    const rpc = CRYPTO_NETWORK_RPC[n];
-    if (rpc) {
-      const response = await axios.post(rpc, {
-        jsonrpc:'2.0', id:1, method:'eth_getBalance', params:[a,'latest']
-      }, { timeout, headers:{'content-type':'application/json'} });
-      if (!response.data || response.data.error || typeof response.data.result !== 'string' || !/^0x[0-9a-f]+$/i.test(response.data.result)) {
-        throw new Error('network-query-invalid-response');
-      }
-      return true;
-    }
-    if (n === 'bitcoin' || n === 'bitcoin legacy' || n === 'bitcoin taproot' || n === 'cdc btc') {
-      const response = await axios.get('https://blockstream.info/api/address/' + encodeURIComponent(a), { timeout });
-      if (!response.data || !response.data.address) throw new Error('network-query-address-not-found');
-      return true;
-    }
-    if (n === 'solana') {
-      const response = await axios.post('https://api.mainnet-beta.solana.com', {
-        jsonrpc:'2.0', id:1, method:'getBalance', params:[a]
-      }, { timeout, headers:{'content-type':'application/json'} });
-      if (!response.data || response.data.error || !response.data.result || !Number.isFinite(response.data.result.value)) throw new Error('network-query-invalid-response');
-      return true;
-    }
-    if (n === 'trc20' || n === 'tron') {
-      const response = await axios.post('https://api.trongrid.io/wallet/getaccount', { address:a, visible:true }, { timeout });
-      if (!response.data || response.data.Error || (!response.data.address && !response.data.create_time && !response.data.balance && !response.data.owner_permission)) {
-        throw new Error('network-query-address-not-found');
-      }
-      return true;
-    }
-    throw new Error('network-verification-unavailable:' + (network || 'unknown'));
-  } catch (error) {
-    if (error.message && (error.message.startsWith('network-'))) throw error;
-    throw new Error('network-query-failed:' + (network || 'unknown'));
-  }
-}
-
-async function normalizeCryptoAddressRecords(input) {
+function normalizeCryptoAddressRecords(input) {
   if (!Array.isArray(input) || input.length > 500) throw new Error('invalid-address-list');
   const records = [];
   const seenIds = new Set();
@@ -3391,10 +3331,7 @@ async function normalizeCryptoAddressRecords(input) {
     const addressFormatValid = knownNetwork
       ? isValidCryptoAddressForNetwork(network, address)
       : /^[A-Za-z0-9:_-]{8,256}$/.test(address);
-    if (enabled && (!address || address.length > 256 || /[\r\n]/.test(address) || !addressFormatValid)) {
-      throw new Error('invalid-address:' + coin + '/' + network + ':format-or-network-mismatch');
-    }
-    if (enabled) await verifyCryptoAddressOnNetwork(network, address);
+    if (enabled && (!address || address.length > 256 || /[\r\n]/.test(address) || !addressFormatValid)) throw new Error('invalid-address');
     if (!enabled && address && (address.length > 256 || /[\r\n]/.test(address))) throw new Error('invalid-address');
     const pair = `${coin}::${network.toLowerCase()}`;
     if (enabled && isDefault) {
@@ -3481,13 +3418,13 @@ app.put('/api/admin/crypto-deposit-addresses', async (req, res) => {
     if (!db) return res.status(503).json({ ok:false, error:'firebase-unavailable' });
     const adminAuth = await getCryptoAddressAdmin(req);
     if (!adminAuth.ok) return res.status(adminAuth.status).json({ ok:false, error:'super-admin-required' });
-    const records = await normalizeCryptoAddressRecords(req.body && req.body.assets);
+    const records = normalizeCryptoAddressRecords(req.body && req.body.assets);
     const payload = {};
     for (const item of records) payload[item.id] = { ...item, updatedBy:adminAuth.adminId };
     await db.ref('settings/cryptoDepositAddresses').set(payload);
     return res.json({ ok:true, count:records.length, total:records.length, message:'saved' });
   } catch (error) {
-    const clientError = ['invalid-address-list','invalid-coin','invalid-network','invalid-address','invalid-address-id','duplicate-default-address'].some(code => String(error.message || '').startsWith(code)) || String(error.message || '').startsWith('network-');
+    const clientError = ['invalid-address-list','invalid-coin','invalid-network','invalid-address','invalid-address-id','duplicate-default-address'].includes(error.message);
     if (!clientError) console.error('[crypto-addresses] admin save failed:', error.message);
     return res.status(clientError ? 400 : 500).json({ ok:false, error:clientError ? error.message : 'deposit-address-save-failed' });
   }
