@@ -6112,10 +6112,14 @@ function renderAdminTable(admins){
   }
   const showPlatformCol = isSuperAdmin();
   let html = '';
-  // 非超级管理员只能看到自己和自己创建的下级账号
+  // 普通管理员只显示自己直接创建的下级账号，不显示自身或上属账号。
   if (!isSuperAdmin()) {
     const myId = getAdminId();
-    admins = admins.filter(a => a.id === myId || a.createdBy === myId);
+    admins = admins.filter(a => String(a.parentAdminId || a.createdBy || '') === String(myId));
+  }
+  if (!admins.length) {
+    tbody.innerHTML = '<tr><td colspan="9">暂无下级账号</td></tr>';
+    return;
   }
   admins.forEach(a => {
     const perms = a.permissions || {};
@@ -6131,8 +6135,18 @@ function renderAdminTable(admins){
     const createTime = a.created ? new Date(a.created).toLocaleString('zh-CN') : '--';
     const operatorName = a.last_operator || a.createdBy || '--';
 
+    const accountNickname = a.nickname || a.id;
+    const accountKind = a.accountType === 'employee' ? '员工账号' : '管理员账号';
+    const accountMeta = accountKind + (a.planTier ? ' · ' + escHtml1(a.planTier) : '') + (a.expiresAt ? '<br>到期：' + escHtml1(new Date(a.expiresAt).toLocaleString()) : '') + (a.expiredLocked ? '<br><span style="color:#e44">已到期锁定</span>' : '');
+    const operationHtml = isSuperAdmin()
+      ? '<button class="' + toggleClass + '" onclick="toggleAdminStatus(\'' + escHtml1(a.id) + '\',' + (!a.isActive) + ')">' + toggleLabel + '</button> ' +
+        '<button class="primary" style="padding:4px 10px" onclick="pushAdminUpdate(\'' + escHtml1(a.id) + '\',this)">更新</button> ' +
+        (a.isSuper ? '' : '<button class="danger" style="padding:4px 10px" onclick="if(confirm(\'确认踢出管理员 ' + escHtml1(a.id) + '？\'))kickAdmin(\'' + escHtml1(a.id) + '\')">踢出</button> ') +
+        '<button class="danger" onclick="if(confirm(\'确认删除管理员 ' + escHtml1(a.id) + '？\'))deleteAdmin(\'' + escHtml1(a.id) + '\')">删除</button>'
+      : '<span class="small">—</span>';
+
     html += '<tr>' +
-      '<td>' + escHtml1(a.id) + star + '<div class="small">' + (a.accountType === 'employee' ? '员工账号' : '管理员账号') + (a.planTier ? ' · ' + escHtml1(a.planTier) : '') + (a.expiresAt ? '<br>到期：' + escHtml1(new Date(a.expiresAt).toLocaleString()) : '') + (a.expiredLocked ? '<br><span style="color:#e44">已到期锁定</span>' : '') + '</div></td>' +
+      '<td><strong>' + escHtml1(accountNickname) + '</strong>' + star + '<div class="small">' + escHtml1(a.id) + '</div><div class="small">' + accountMeta + '</div></td>' +
       '<td style="white-space:nowrap">' +
         '<label><input type="checkbox" data-field="buysell" '  + (perms.buysell  ? 'checked' : '') + ' onchange="updateAdminPermissions(\'' + escHtml1(a.id) + '\',event)"> BuySell</label> ' +
         '<label><input type="checkbox" data-field="recharge" ' + (perms.recharge ? 'checked' : '') + ' onchange="updateAdminPermissions(\'' + escHtml1(a.id) + '\',event)"> 充值</label> ' +
@@ -6149,12 +6163,7 @@ function renderAdminTable(admins){
       platformCol +
       '<td><span style="color:' + statusColor + '">' + escHtml1(a.status) + '</span> · ' + activeLabel + '</td>' +
       '<td>' + (a._2fa_bound ? '<span style="color:green">已绑定</span>' : '<span style="color:#999">未绑定</span>') + '</td>' +
-      '<td>' +
-        '<button class="' + toggleClass + '" onclick="toggleAdminStatus(\'' + escHtml1(a.id) + '\',' + (!a.isActive) + ')">' + toggleLabel + '</button> ' +
-        '<button class="primary" style="padding:4px 10px" onclick="pushAdminUpdate(\'' + escHtml1(a.id) + '\',this)">更新</button> ' +
-        (a.isSuper ? '' : '<button class="danger" style="padding:4px 10px" onclick="if(confirm(\'确认踢出管理员 ' + escHtml1(a.id) + '？\'))kickAdmin(\'' + escHtml1(a.id) + '\')">踢出</button> ') +
-        '<button class="danger" onclick="if(confirm(\'确认删除管理员 ' + escHtml1(a.id) + '？\'))deleteAdmin(\'' + escHtml1(a.id) + '\')">删除</button>' +
-      '</td>' +
+      '<td>' + operationHtml + '</td>' +
       '<td><div class="small">' + escHtml1(operatorName) + '</div></td>' +
     '</tr>';
   });
@@ -6337,7 +6346,7 @@ async function kickAdmin(id){
 async function updateAdminPermissions(id, ev){
   const tr = ev.target.closest('tr');
   const cbs = tr.querySelectorAll('input[data-field]');
-  const perms = { recharge: false, withdraw: false, buysell: false, admin: false, balance_adjust: false };
+  const perms = { recharge: false, withdraw: false, buysell: false, admin: false, balance_adjust: false, loan: false };
   cbs.forEach(cb => {
     perms[cb.getAttribute('data-field')] = cb.checked;
   });
@@ -6393,7 +6402,7 @@ async function pushAdminUpdate(id, btn) {
   if (btn) {
     const tr = btn.closest('tr');
     const cbs = tr.querySelectorAll('input[data-field]');
-    const perms = { recharge: false, withdraw: false, buysell: false, admin: false };
+    const perms = { recharge: false, withdraw: false, buysell: false, admin: false, balance_adjust: false, loan: false };
     cbs.forEach(cb => {
       perms[cb.getAttribute('data-field')] = cb.checked;
     });

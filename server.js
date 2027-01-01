@@ -3759,8 +3759,10 @@ app.get('/api/admin/list', async (req, res) => {
 
           // Platform isolation: non-super admin only sees admins on same platform
           if (!currentAdminIsSuper) {
+            // 普通管理员只查看自己直接创建的下级账号；不返回自身或上属账号。
             const directParent = String(a.parentAdminId || a.createdBy || '');
-            if (String(a.id) !== currentAdminId && directParent !== currentAdminId) return;
+            if (!currentAdminId || directParent !== currentAdminId) return;
+            // 子账号继承创建者的平台；没有独立配置的平台归入 default。
             if (currentAdminPlatform && platformId !== currentAdminPlatform) return;
           }
 
@@ -4250,7 +4252,14 @@ app.get('/api/admin/me', async (req, res) => {
       ok: true,
       id: admin.id,
       nickname: admin.nickname || admin.id,
-      permissions: admin.permissions || {},
+      permissions: {
+        recharge: !!(admin.permissions && admin.permissions.recharge),
+        withdraw: !!(admin.permissions && admin.permissions.withdraw),
+        buysell: !!(admin.permissions && admin.permissions.buysell),
+        admin: !!(admin.permissions && admin.permissions.admin),
+        balance_adjust: !!(admin.permissions && admin.permissions.balance_adjust),
+        loan: !!(admin.permissions && admin.permissions.loan)
+      },
       isSuper: !!admin.isSuper,
       accountType: admin.accountType || 'admin',
       platform_id: admin.platform_id || 'default'
@@ -4382,7 +4391,14 @@ app.post('/api/admin/login-2fa', async (req, res) => {
       ok: true,
       token,
       nickname: admin.nickname || admin.id,
-      permissions: admin.permissions || {},
+      permissions: {
+        recharge: !!(admin.permissions && admin.permissions.recharge),
+        withdraw: !!(admin.permissions && admin.permissions.withdraw),
+        buysell: !!(admin.permissions && admin.permissions.buysell),
+        admin: !!(admin.permissions && admin.permissions.admin),
+        balance_adjust: !!(admin.permissions && admin.permissions.balance_adjust),
+        loan: !!(admin.permissions && admin.permissions.loan)
+      },
       isSuper: !!admin.isSuper,
       accountType: admin.accountType || 'admin',
       platform_id: admin.platform_id || 'default'
