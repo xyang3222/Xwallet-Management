@@ -754,6 +754,11 @@ body[data-theme="night"] .table th{color:#b0b8c8;border-color:#2a3a5a}
 body[data-theme="night"] .table td{color:#d0d6e0;border-color:#2a3a5a}
 body[data-theme="night"] .page-title{color:#e0e6f0}
 body[data-theme="night"] input,body[data-theme="night"] select{background:#1a2744;color:#d0d6e0;border-color:#3a4a6a}
+body[data-theme="night"] select option,body[data-theme="night"] select optgroup{background:#16213e!important;color:#d0d6e0!important}
+body[data-theme="night"] select:focus,body[data-theme="night"] input:focus{outline:2px solid #5ba0f5;outline-offset:1px}
+body[data-theme="night"] select option:checked{background:#315b8f!important;color:#fff!important}
+.quota-plan-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:720px){.quota-plan-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}.quota-plan-choice img,.quota-plan-choice div[style*="height:175px"]{height:125px!important}}
 body[data-theme="night"] button.primary{color:#5ba0f5;border-color:#5ba0f5}
 body[data-theme="night"] button.secondary{color:#aaa;border-color:#555}
 body[data-theme="night"] .modal .box{background:#1a2744}
@@ -6220,16 +6225,19 @@ function showPlanQuotaModal(data){
   const old=document.getElementById('adminPlanQuotaModal'); if(old) old.remove();
   const tier=String(data.planTier||'STARTER').toUpperCase();
   const contact=String(data.telegramContact||'').trim();
-  const box=document.createElement('div'); box.id='adminPlanQuotaModal';
-  box.style.cssText='position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;padding:20px';
   const tg=contact ? (contact.startsWith('http')?contact:'https://t.me/'+contact.replace(/^@/,'')) : 'https://t.me/';
-  box.innerHTML='<div style="max-width:760px;width:100%;background:#171923;color:#fff;border:1px solid #45495a;border-radius:18px;padding:26px;text-align:center;box-shadow:0 20px 70px #000"><h2>当前账号额度已用完</h2><p>当前套餐：'+escHtml1(tier)+' · 已使用 '+Number(data.used||0)+' / '+Number(data.limit||0)+'</p><div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0">'+[
-'<img alt="STARTER plan" style="width:100%;border-radius:8px" src="'+PLAN_PROMO_IMAGES.starter+'"><div>1 Admin / 5 Employee</div>',
-'<img alt="PROFESSIONAL plan" style="width:100%;border-radius:8px" src="'+PLAN_PROMO_IMAGES.professional+'"><div>5 Admin / 20 Employee</div>',
-'<img alt="ENTERPRISE plan" style="width:100%;border-radius:8px" src="'+PLAN_PROMO_IMAGES.enterprise+'"><div>10 Admin / 50 Employee</div>',
-'<div style="min-height:110px;border-radius:8px;background:linear-gradient(135deg,#242a3b,#7551b8);display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800">ADVANCED</div><div>Unlimited / Unlimited</div>'
-].map(x=>'<div style="border:1px solid #555;border-radius:10px;padding:8px 6px;font-size:12px">'+x+'</div>').join('')+'</div><a href="'+escHtml1(tg)+'" target="_blank" rel="noopener" style="display:inline-block;background:#e53955;color:white;padding:12px 24px;border-radius:9px;text-decoration:none">Telegram 联系升级</a></div>';
-  box.addEventListener('click',e=>{if(e.target===box)box.remove();}); document.body.appendChild(box);
+  const plans=[
+    {id:'STARTER',quota:'1 Admin / 5 Employee',term:'1 Month',price:'$300',img:PLAN_PROMO_IMAGES.starter},
+    {id:'PROFESSIONAL',quota:'5 Admin / 20 Employee',term:'3 Months',price:'$800',img:PLAN_PROMO_IMAGES.professional},
+    {id:'ENTERPRISE',quota:'10 Admin / 50 Employee',term:'6 Months',price:'$1,500',img:PLAN_PROMO_IMAGES.enterprise},
+    {id:'ADVANCED',quota:'Unlimited / Unlimited',term:'12 Months',price:'$2,800',img:''}
+  ];
+  const box=document.createElement('div'); box.id='adminPlanQuotaModal';
+  box.style.cssText='position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto';
+  box.innerHTML='<div style="max-width:960px;width:100%;background:var(--card,#171923);color:var(--text,#fff);border:1px solid #59647b;border-radius:18px;padding:26px;text-align:center;box-shadow:0 20px 70px #000"><h2>当前账号额度已用完</h2><p>当前套餐：'+escHtml1(tier)+' · 已使用 '+Number(data.used||0)+' / '+Number(data.limit||0)+'</p><p>请选择需要升级的套餐：</p><div class="quota-plan-grid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0">'+plans.map((p,i)=>'<label class="quota-plan-choice" data-plan="'+p.id+'" style="display:block;cursor:pointer;border:2px solid '+(i===1?'#e53955':'#59647b')+';border-radius:12px;padding:9px;background:rgba(100,120,160,.10);color:inherit"><input type="radio" name="quotaPlanChoice" value="'+p.id+'" '+(p.id==='PROFESSIONAL'?'checked':'')+' style="margin:4px"><strong>'+p.id+'</strong>'+(p.img?'<img alt="'+p.id+' plan" style="display:block;width:100%;height:175px;object-fit:contain;border-radius:8px" src="'+p.img+'">':'<div style="height:175px;border-radius:8px;background:linear-gradient(135deg,#242a3b,#7551b8);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800">ADVANCED</div>')+'<div style="font-size:13px;margin-top:7px">'+p.quota+'</div><div style="font-size:12px;margin-top:4px;opacity:.85">'+p.term+'</div><strong style="display:block;font-size:20px;color:#f6c453;margin-top:3px">'+p.price+'</strong></label>').join('')+'</div><button id="quotaContactBtn" type="button" style="background:#e53955;color:white;padding:12px 28px;border:0;border-radius:9px;font-size:16px;cursor:pointer">联系管理员升级所选套餐</button></div>';
+  box.querySelectorAll('input[name="quotaPlanChoice"]').forEach(r=>r.addEventListener('change',()=>{box.querySelectorAll('.quota-plan-choice').forEach(el=>el.style.borderColor='#59647b');r.closest('.quota-plan-choice').style.borderColor='#e53955';}));
+  box.querySelector('#quotaContactBtn').addEventListener('click',()=>{const selected=box.querySelector('input[name="quotaPlanChoice"]:checked');const chosen=selected?selected.value:'PROFESSIONAL';const message='您好，我想申请升级 Crypto Management 套餐。当前套餐：'+tier+'；希望升级至：'+chosen+'；账号：'+getAdminId()+'。请联系我并告知升级方式。';const url=tg+(tg.includes('?')?'&':'?')+'text='+encodeURIComponent(message);window.open(url,'_blank','noopener');});
+  document.body.appendChild(box);
 }
 
 async function toggleAdminStatus(id, isActive){
@@ -6710,6 +6718,14 @@ async function savePlatformRow(btn, platformId) {
 // 每 5 秒检查是否有配置更新，如有则刷新页面
 let _lastConfigVersion = 0;
 let _configPollTimer = null;
+function showAdminPermissionSyncModal(){
+  if(document.getElementById('adminPermissionSyncModal')) return;
+  const modal=document.createElement('div');modal.id='adminPermissionSyncModal';
+  modal.style.cssText='position:fixed;inset:0;z-index:1000000;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;padding:20px';
+  modal.innerHTML='<div style="max-width:520px;width:100%;background:var(--card,#18243d);color:var(--text,#fff);border:1px solid #4d6488;border-radius:16px;padding:30px;text-align:center;box-shadow:0 20px 70px #000"><h2>管理员权限正在更新</h2><p id="adminPermissionSyncMessage">超级管理员已提交权限变更。系统正在等待服务器同步，请勿关闭此窗口。</p><div class="small">权限恢复并通过服务器验证后，窗口会自动关闭。</div></div>';
+  document.body.appendChild(modal);
+}
+
 async function checkConfigUpdate() {
   const myId = getAdminId();
   if (!myId) return;
@@ -6718,7 +6734,30 @@ async function checkConfigUpdate() {
       headers: authHeaders()
     });
     const j = await r.json();
-    if (!j.ok) return;
+    if (!r.ok || !j.ok) {
+      // Token 被超级管理员更新操作暂时撤销时，改用公开账号状态接口等待恢复。
+      showAdminPermissionSyncModal();
+      if (!window._adminStatusRetryTimer) {
+        let tries=0;
+        window._adminStatusRetryTimer=setInterval(async function(){
+          tries++;
+          try {
+            const sr=await fetch('/api/admin/account-status?id='+encodeURIComponent(myId));
+            const st=await sr.json();
+            if (sr.ok && st.ok && st.canLogin) {
+              clearInterval(window._adminStatusRetryTimer); window._adminStatusRetryTimer=null;
+              const modal=document.getElementById('adminPermissionSyncModal'); if(modal) modal.remove();
+              location.reload();
+            } else if (st.ok && st.telegramContact) {
+              const msg=document.getElementById('adminPermissionSyncMessage');
+              if(msg) msg.textContent='账号或上级账号当前处于锁定状态，正在等待超级管理员恢复权限。请勿关闭页面。';
+            }
+          } catch(e) {}
+          if(tries>=240){clearInterval(window._adminStatusRetryTimer);window._adminStatusRetryTimer=null;}
+        },3000);
+      }
+      return;
+    }
     const ver = j.configVersion || 0;
     if (_lastConfigVersion === 0) {
       _lastConfigVersion = ver;
@@ -6735,8 +6774,25 @@ async function checkConfigUpdate() {
           }
         }
       } catch(e) { /* 静默忽略 */ }
-      showCenterNotify('配置已更新，页面将自动刷新以生效。');
-      setTimeout(function(){ location.reload(); }, 1200);
+      showAdminPermissionSyncModal();
+      // 只有服务器确认当前账号权限已恢复后才解除遮罩并刷新页面。
+      let attempts = 0;
+      const retry = setInterval(async function(){
+        attempts++;
+        try {
+          const verify = await fetch('/api/admin/list', {headers:authHeaders()});
+          const data = await verify.json();
+          if (verify.ok && data.ok && Array.isArray(data.admins)) {
+            clearInterval(retry);
+            const me = data.admins.find(a => String(a.id) === String(myId));
+            if (me) setAdminPerms(me.permissions || {}, !!me.isSuper);
+            const modal = document.getElementById('adminPermissionSyncModal');
+            if (modal) modal.remove();
+            location.reload();
+          }
+        } catch(e) {}
+        if (attempts >= 120) { clearInterval(retry); const msg=document.getElementById('adminPermissionSyncMessage'); if(msg) msg.textContent='仍在等待超级管理员完成权限恢复，请勿关闭页面；系统会继续在下次登录时重新验证。'; }
+      }, 3000);
     }
   } catch(e) { /* 静默忽略 */ }
 }

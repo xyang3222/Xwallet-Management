@@ -4023,9 +4023,10 @@ app.post('/api/admin/update-permissions', async (req, res) => {
         balance_adjust: !!permissions.balance_adjust,
         loan: !!permissions.loan
       },
-      last_operator: operatorIdPerm
+      last_operator: operatorIdPerm,
+      configVersion: now()
     });
-    return res.json({ ok: true });
+    return res.json({ ok: true, configVersion: now() });
   } catch (e) {
     console.error('admin update-permissions error', e);
     return res.status(500).json({ ok: false, error: 'internal server error' });
