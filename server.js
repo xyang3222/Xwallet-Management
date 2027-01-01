@@ -3567,7 +3567,11 @@ app.post('/api/admin/create', async (req, res) => {
         let telegramContact = String(caller.planContactTelegram || '').trim();
         if (!telegramContact) {
           const allAdmins = await db.ref('admins').once('value');
-          if (allAdmins.exists()) allAdmins.forEach(c => { const a=c.val()||{}; if (a.isSuper === true && a.planContactTelegram) telegramContact=String(a.planContactTelegram).trim(); });
+          if (allAdmins.exists()) {
+          let superContact = '';
+          allAdmins.forEach(c => { const a=c.val()||{}; const value=String(a.planContactTelegram||'').trim(); if(value && !telegramContact) telegramContact=value; if(value && a.isSuper===true && !superContact) superContact=value; });
+          telegramContact = superContact || telegramContact;
+        }
         }
         return res.status(403).json({ok:false,error:'plan_quota_exceeded',accountType,used,limit,planTier:normalizeAdminPlan(caller.planTier),telegramContact});
       }
@@ -4265,7 +4269,24 @@ app.get('/api/admin/account-status', async (req, res) => {
     if (!snap.exists()) return res.json({ok:false,canLogin:false});
     const a = snap.val() || {};
     const entitlement = await getAdminEntitlement(id);
-    return res.json({ok:true,canLogin:entitlement.ok && a.isActive !== false,telegramContact:a.planContactTelegram || '',expired:entitlement.reason==='expired'});
+    let telegramContact = String(a.planContactTelegram || '').trim();
+    // A Telegram contact configured once by Super Admin is shared as the fallback for every account.
+    if (!telegramContact) {
+      const all = await db.ref('admins').once('value');
+      if (all.exists()) {
+        let superContact = '';
+        let anyConfigured = '';
+        all.forEach(child => {
+          const item = child.val() || {};
+          const value = String(item.planContactTelegram || '').trim();
+          if (value && !anyConfigured) anyConfigured = value;
+          if (value && item.isSuper === true && !superContact) superContact = value;
+        });
+        telegramContact = superContact || anyConfigured;
+      }
+    }
+    const expired = entitlement.reason === 'expired';
+    return res.json({ok:true,canLogin:entitlement.ok && a.isActive !== false,telegramContact,expired,planTier:a.planTier || 'STARTER',used:0,limit:Number(a.adminQuota ?? 0)});
   } catch(e) { return res.status(500).json({ok:false}); }
 });
 
