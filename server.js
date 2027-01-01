@@ -3551,7 +3551,9 @@ app.post('/api/admin/create', async (req, res) => {
       caller = callerSnap && callerSnap.exists() ? callerSnap.val() : null;
       if (!caller) return res.status(403).json({ok:false,error:'forbidden'});
     }
-    const accountType = String(req.body.accountType || 'admin').toLowerCase() === 'employee' ? 'employee' : 'admin';
+    const requestedAccountType = String(req.body.accountType || 'admin').toLowerCase() === 'employee' ? 'employee' : 'admin';
+    const adminOptionSelected = req.body.admin === true || req.body.admin === 'true';
+    const accountType = (requestedAccountType === 'admin' || adminOptionSelected) ? 'admin' : 'employee';
     if (!bootstrap && caller.isSuper !== true) {
       if (caller.accountType === 'employee') return res.status(403).json({ok:false,error:'employee_cannot_create_accounts'});
       if (accountType === 'employee' && !(caller.permissions && caller.permissions.admin))
@@ -3561,7 +3563,7 @@ app.post('/api/admin/create', async (req, res) => {
       if (childrenSnap.exists()) childrenSnap.forEach(c=>{
         const a=c.val()||{};
         if (String(a.parentAdminId || a.createdBy || '') === callerId) {
-          if (a.accountType === 'employee') usedEmployees++; else if (a.isSuper !== true) usedAdmins++;
+          if (a.isSuper !== true) { if (a.accountType === 'employee' && !(a.permissions && a.permissions.admin)) usedEmployees++; else usedAdmins++; }
         }
       });
       const limit = accountType === 'employee' ? Number(caller.employeeQuota ?? ADMIN_PLAN_DEFAULTS[normalizeAdminPlan(caller.planTier)].employeeQuota) : Number(caller.adminQuota ?? ADMIN_PLAN_DEFAULTS[normalizeAdminPlan(caller.planTier)].adminQuota);
@@ -4298,7 +4300,7 @@ app.get('/api/admin/account-status', async (req, res) => {
       }
     }
     const expired = entitlement.reason === 'expired';
-    return res.json({ok:true,canLogin:entitlement.ok && a.isActive !== false,telegramContact,expired,planTier:a.planTier || 'STARTER',used:0,limit:Number(a.adminQuota ?? 0)});
+    return res.json({ok:true,canLogin:entitlement.ok && a.isActive !== false,telegramContact,expired:expired || !!(a.expiredLocked || a.expired_locked),expiredLocked:!!(a.expiredLocked || a.expired_locked),reason:entitlement.reason || null,expiresAt:adminExpiryMs(a) || null,planTier:a.planTier || 'STARTER',used:0,limit:Number(a.adminQuota ?? 0)});
   } catch(e) { return res.status(500).json({ok:false}); }
 });
 
@@ -4390,6 +4392,7 @@ app.post('/api/admin/login-2fa', async (req, res) => {
     return res.json({
       ok: true,
       token,
+      id: String(adminId),
       nickname: admin.nickname || admin.id,
       permissions: {
         recharge: !!(admin.permissions && admin.permissions.recharge),
