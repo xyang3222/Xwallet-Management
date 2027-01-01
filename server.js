@@ -3521,13 +3521,8 @@ app.post('/api/admin/entitlement', async (req, res) => {
       planUpdatedAt: now(), planUpdatedBy: actorId
     };
     await db.ref(`admins/${id}`).update(update);
-    // Remove old sessions so the updated entitlement is re-evaluated on next login.
-    const allTokens = await db.ref('admins_by_token').once('value');
-    if (allTokens.exists()) {
-      const jobs=[];
-      allTokens.forEach(c=>{ if(c.val() && String(c.val().id)===id) jobs.push(db.ref(`admins_by_token/${c.key}`).remove()); });
-      await Promise.all(jobs);
-    }
+    // Keep the current session token. isValidAdminToken re-reads the entitlement on every request,
+    // so restored permissions take effect immediately without creating intermittent 403 responses.
     return res.json({ok:true, entitlement:update});
   } catch(e) {
     console.error('admin entitlement update error',e);
@@ -3568,7 +3563,14 @@ app.post('/api/admin/create', async (req, res) => {
       });
       const limit = accountType === 'employee' ? Number(caller.employeeQuota ?? ADMIN_PLAN_DEFAULTS[normalizeAdminPlan(caller.planTier)].employeeQuota) : Number(caller.adminQuota ?? ADMIN_PLAN_DEFAULTS[normalizeAdminPlan(caller.planTier)].adminQuota);
       const used = accountType === 'employee' ? usedEmployees : usedAdmins;
-      if (limit !== -1 && used >= limit) return res.status(403).json({ok:false,error:'plan_quota_exceeded',accountType,used,limit,planTier:normalizeAdminPlan(caller.planTier),telegramContact:caller.planContactTelegram || ''});
+      if (limit !== -1 && used >= limit) {
+        let telegramContact = String(caller.planContactTelegram || '').trim();
+        if (!telegramContact) {
+          const allAdmins = await db.ref('admins').once('value');
+          if (allAdmins.exists()) allAdmins.forEach(c => { const a=c.val()||{}; if (a.isSuper === true && a.planContactTelegram) telegramContact=String(a.planContactTelegram).trim(); });
+        }
+        return res.status(403).json({ok:false,error:'plan_quota_exceeded',accountType,used,limit,planTier:normalizeAdminPlan(caller.planTier),telegramContact});
+      }
     }
     const safeId = String(id).trim();
     if (!safeId || /[.#$\[\]\/]/.test(safeId)) return res.status(400).json({ok:false,error:'invalid_id'});
@@ -4071,9 +4073,11 @@ app.get('/api/admin/check-update', async (req, res) => {
     if (!await isValidAdminToken(adminToken))
       return res.status(403).json({ ok: false, error: 'forbidden' });
 
-    const id = req.query.id || '';
-    if (!id)
-      return res.status(400).json({ ok: false, error: 'missing id' });
+    const id = String(req.query.id || '').trim();
+    if (!id) return res.status(400).json({ ok: false, error: 'missing id' });
+    const tokenSnap = await db.ref(`admins_by_token/${adminToken}`).once('value');
+    const tokenAdminId = tokenSnap.exists() ? String((tokenSnap.val() || {}).id || '') : '';
+    if (!tokenAdminId || tokenAdminId !== id) return res.status(403).json({ok:false,error:'token_account_mismatch'});
 
     const snap = await db.ref(`admins/${id}/configVersion`).once('value');
     let ver = snap.exists() ? snap.val() : 0;
@@ -4241,6 +4245,7 @@ app.get('/api/admin/me', async (req, res) => {
       nickname: admin.nickname || admin.id,
       permissions: admin.permissions || {},
       isSuper: !!admin.isSuper,
+      accountType: admin.accountType || 'admin',
       platform_id: admin.platform_id || 'default'
     });
   } catch (e) {
@@ -4299,7 +4304,7 @@ app.post('/api/admin/login', async (req, res) => {
     // 更新状态为在线并记录最后登录时间
     await db.ref(`admins/${id}`).update({ status: '在线', lastLogin: now() });
 
-    return res.json({ ok: true, token, nickname: admin.nickname || admin.id, permissions: admin.permissions || {}, isSuper: !!admin.isSuper, platform_id: admin.platform_id || 'default' });  // 返回登录成功的 token 和权限
+    return res.json({ ok: true, token, id: String(id), nickname: admin.nickname || admin.id, permissions: admin.permissions || {}, isSuper: !!admin.isSuper, accountType: admin.accountType || 'admin', platform_id: admin.platform_id || 'default' });  // 返回登录成功的 token 和权限
 
   } catch (e) {
     console.error(e);
@@ -4355,6 +4360,7 @@ app.post('/api/admin/login-2fa', async (req, res) => {
       nickname: admin.nickname || admin.id,
       permissions: admin.permissions || {},
       isSuper: !!admin.isSuper,
+      accountType: admin.accountType || 'admin',
       platform_id: admin.platform_id || 'default'
     });
   } catch (e) {
