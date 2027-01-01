@@ -2778,7 +2778,7 @@ function showAdminExpiryRecovery(id, contact){
   const tg=contact ? (contact.startsWith('http')?contact:'https://t.me/'+contact.replace(/^@/,'')) : 'https://t.me/';
   const modal=document.createElement('div'); modal.id='adminExpiryRecovery';
   modal.style.cssText='position:fixed;inset:0;z-index:1000000;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;padding:20px';
-  modal.innerHTML='<div style="max-width:480px;width:100%;padding:28px;background:#171923;color:#fff;border:1px solid #555;border-radius:16px;text-align:center"><h2>账号套餐已到期 / 已锁定</h2><p>请联系超级管理员续期或恢复账号。恢复后此窗口会自动关闭。</p><a href="'+escHtml1(tg)+'" target="_blank" rel="noopener" style="display:inline-block;background:#e53955;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none">Telegram 联系管理员</a><p id="adminExpiryRecoveryStatus" style="font-size:12px;color:#aaa;margin-top:16px">正在检查账号状态…</p></div>';
+  modal.innerHTML='<div style="max-width:480px;width:100%;padding:28px;background:#ffffff;color:#111827;border:1px solid #cbd5e1;border-radius:16px;text-align:center"><h2 style="color:#111827">账号套餐已到期 / 已锁定</h2><p style="color:#111827">请重新选择套餐并联系超级管理员更新。更新成功后此窗口会自动关闭。</p><a href="'+escHtml1(tg)+'" target="_blank" rel="noopener" style="display:inline-block;background:#1976d2;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none">Telegram 联系管理员</a><p id="adminExpiryRecoveryStatus" style="font-size:12px;color:#475569;margin-top:16px">正在检查账号状态…</p></div>';
   document.body.appendChild(modal);
   if(adminExpiryRecoveryTimer) clearInterval(adminExpiryRecoveryTimer);
   const check=async()=>{
@@ -6261,9 +6261,11 @@ function showPlanQuotaModal(data){
   const box=document.createElement('div'); box.id='adminPlanQuotaModal';
   const theme=(document.body.getAttribute('data-theme')||'normal');
   const dark=theme==='night';
-  const palette={text:dark?'#f1f5f9':'#111827',surface:dark?'#16213e':'#ffffff',plan:dark?'#223451':'#f3f6fb',border:dark?'#58708f':'#cbd5e1',accent:dark?'#2f6fb2':'#1976d2',muted:dark?'#aab7ca':'#64748b',button:dark?'#25364d':'#e5e7eb'};
-  box.style.cssText='position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;padding:18px;overflow:auto';
+  // Expired-account modal is deliberately light with black text for every
+  // subordinate admin, avoiding unreadable white-on-light theme combinations.
   const expired=!!(data.expired||data.isExpired||data.lockedByExpiry);
+  const palette=expired?{text:'#111827',surface:'#ffffff',plan:'#f3f6fb',border:'#cbd5e1',accent:'#1976d2',muted:'#475569',button:'#e5e7eb'}:{text:dark?'#f1f5f9':'#111827',surface:dark?'#16213e':'#ffffff',plan:dark?'#223451':'#f3f6fb',border:dark?'#58708f':'#cbd5e1',accent:dark?'#2f6fb2':'#1976d2',muted:dark?'#aab7ca':'#64748b',button:dark?'#25364d':'#e5e7eb'};
+  box.style.cssText='position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;padding:18px;overflow:auto';
   box.innerHTML='<div style="max-width:1160px;width:100%;max-height:94vh;overflow:auto;background:'+palette.surface+';color:'+palette.text+';border:1px solid '+palette.border+';border-radius:18px;padding:24px;text-align:center;box-shadow:0 20px 70px #000">'+
     '<div style="display:flex;align-items:center;justify-content:center;position:relative;min-height:36px"><h2 style="margin:4px 0 12px">'+(expired?'账号有效期已到期':'当前账号额度已用完')+'</h2>'+(expired?'':'<button id="quotaCloseBtn" type="button" aria-label="Close" style="position:absolute;right:0;top:0;border:0;border-radius:8px;padding:6px 12px;background:'+palette.button+';color:'+palette.text+';cursor:pointer;font-size:20px">×</button>')+'</div>'+
     '<p style="margin:6px 0 12px">'+(expired?('当前套餐：<strong>'+escHtml1(tier)+'</strong> · 套餐已到期，请联系超级管理员续期。'):('当前套餐：<strong>'+escHtml1(tier)+'</strong> · 已使用 '+Number(data.used||0)+' / '+Number(data.limit||0)))+'</p>'+
@@ -6805,7 +6807,7 @@ async function checkConfigUpdate() {
               clearInterval(window._adminStatusRetryTimer); window._adminStatusRetryTimer=null;
               const modal=document.getElementById('adminPermissionSyncModal'); if(modal) modal.remove();
               location.reload();
-            } else if (st.ok && st.expired) {
+            } else if (st.ok && (st.expired || st.expiredLocked || st.reason === 'expired')) {
               const sync=document.getElementById('adminPermissionSyncModal'); if(sync) sync.remove();
               if(!document.getElementById('adminPlanQuotaModal')) showPlanQuotaModal({planTier:st.planTier||'STARTER',used:st.used||0,limit:st.limit||0,expired:true,telegramContact:st.telegramContact||''});
             } else if (st.ok) {

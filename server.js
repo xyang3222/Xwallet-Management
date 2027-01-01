@@ -3252,19 +3252,22 @@ async function getAdminEntitlement(adminId) {
   while (current && current.isSuper !== true) {
     if (visited.has(currentId)) return { ok:false, reason:'invalid_parent_chain' };
     visited.add(currentId);
-    if (current.isActive === false || current.expiredLocked === true || current.expired_locked === true)
-      return { ok:false, reason:'account_locked', admin };
+    // Expiry must take precedence over the generic inactive/locked state.
+    // Once the expiry worker has marked an account expiredLocked, account-status
+    // must still report `expired` so the client shows the non-dismissible plan modal.
     const expiry = adminExpiryMs(current);
-    if (expiry && now() >= expiry) {
-      await db.ref(`admins/${currentId}`).update({ isActive:false, expiredLocked:true, status:'离线' });
-      const ts = await db.ref('admins_by_token').once('value');
-      if (ts.exists()) {
-        const jobs=[];
-        ts.forEach(c=>{ if (c.val() && String(c.val().id)===currentId) jobs.push(db.ref(`admins_by_token/${c.key}`).remove()); });
-        await Promise.all(jobs);
+    const markedExpired = current.expiredLocked === true || current.expired_locked === true;
+    if (markedExpired || (expiry && now() >= expiry)) {
+      if (!markedExpired || current.isActive !== false) {
+        await db.ref(`admins/${currentId}`).update({ isActive:false, expiredLocked:true, status:'离线' });
       }
+      // Keep token records while expired. isValidAdminToken still rejects every
+      // protected request through this entitlement check, but retaining the token
+      // lets a successful Super Admin renewal reactivate the existing session.
       return { ok:false, reason:'expired', admin };
     }
+    if (current.isActive === false)
+      return { ok:false, reason:'account_locked', admin };
     const parentId = String(current.parentAdminId || '');
     if (!parentId || parentId === 'system') break;
     const parentSnap = await db.ref(`admins/${parentId}`).once('value');
