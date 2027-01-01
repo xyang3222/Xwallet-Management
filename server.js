@@ -277,6 +277,19 @@ app.post('/api/admin/generate-2fa', async (req, res) => {
   }
 
   try {
+    const auth = String(req.headers.authorization || '');
+    if (!auth.startsWith('Bearer ') || !await isValidAdminToken(auth.slice(7).trim()))
+      return res.status(403).json({ok:false,message:'无权绑定'});
+    const token = auth.slice(7).trim();
+    const actorTokenSnap = await db.ref(`admins_by_token/${token}`).once('value');
+    const actorId = actorTokenSnap.exists() ? String(actorTokenSnap.val().id || '') : '';
+    const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
+    const actor = actorSnap && actorSnap.exists() ? (actorSnap.val() || {}) : {};
+    const targetSnap = await db.ref(`admins/${adminId}`).once('value');
+    const target = targetSnap.exists() ? (targetSnap.val() || {}) : null;
+    if (!target) return res.status(404).json({ok:false,message:'账号不存在'});
+    if (!actorId || (actor.isSuper !== true && adminId !== actorId && !(await isAdminInSubtree(String(adminId), actorId))))
+      return res.status(403).json({ok:false,message:'你无权绑定上级管理员账号'});
     // 查询管理员昵称
     let nickname = '';
     const adminSnap = await db.ref(`admins/${adminId}`).once('value');
@@ -315,6 +328,19 @@ app.post('/api/admin/verify-2fa', async (req, res) => {
   }
 
   try {
+    const auth = String(req.headers.authorization || '');
+    if (!auth.startsWith('Bearer ') || !await isValidAdminToken(auth.slice(7).trim()))
+      return res.status(403).json({ok:false,message:'无权绑定'});
+    const token = auth.slice(7).trim();
+    const actorTokenSnap = await db.ref(`admins_by_token/${token}`).once('value');
+    const actorId = actorTokenSnap.exists() ? String(actorTokenSnap.val().id || '') : '';
+    const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
+    const actor = actorSnap && actorSnap.exists() ? (actorSnap.val() || {}) : {};
+    const targetSnap = await db.ref(`admins/${adminId}`).once('value');
+    const target = targetSnap.exists() ? (targetSnap.val() || {}) : null;
+    if (!target) return res.status(404).json({ok:false,message:'账号不存在'});
+    if (!actorId || (actor.isSuper !== true && adminId !== actorId && !(await isAdminInSubtree(String(adminId), actorId))))
+      return res.status(403).json({ok:false,message:'你无权绑定上级管理员账号'});
     const secretSnap = await db.ref(`admins/${adminId}/2fa_pending_secret`).once('value');
     if (!secretSnap.exists()) {
       return res.status(400).json({ ok: false, message: '请先生成2FA密钥' });
@@ -3551,9 +3577,7 @@ app.post('/api/admin/create', async (req, res) => {
       caller = callerSnap && callerSnap.exists() ? callerSnap.val() : null;
       if (!caller) return res.status(403).json({ok:false,error:'forbidden'});
     }
-    const requestedAccountType = String(req.body.accountType || 'admin').toLowerCase() === 'employee' ? 'employee' : 'admin';
-    const adminOptionSelected = req.body.admin === true || req.body.admin === 'true';
-    const accountType = (requestedAccountType === 'admin' || adminOptionSelected) ? 'admin' : 'employee';
+    const accountType = String(req.body.accountType || 'admin').toLowerCase() === 'employee' ? 'employee' : 'admin';
     if (!bootstrap && caller.isSuper !== true) {
       if (caller.accountType === 'employee') return res.status(403).json({ok:false,error:'employee_cannot_create_accounts'});
       if (accountType === 'employee' && !(caller.permissions && caller.permissions.admin))
@@ -3563,7 +3587,7 @@ app.post('/api/admin/create', async (req, res) => {
       if (childrenSnap.exists()) childrenSnap.forEach(c=>{
         const a=c.val()||{};
         if (String(a.parentAdminId || a.createdBy || '') === callerId) {
-          if (a.isSuper !== true) { if (a.accountType === 'employee' && !(a.permissions && a.permissions.admin)) usedEmployees++; else usedAdmins++; }
+          if (a.accountType === 'employee') usedEmployees++; else if (a.isSuper !== true) usedAdmins++;
         }
       });
       const limit = accountType === 'employee' ? Number(caller.employeeQuota ?? ADMIN_PLAN_DEFAULTS[normalizeAdminPlan(caller.planTier)].employeeQuota) : Number(caller.adminQuota ?? ADMIN_PLAN_DEFAULTS[normalizeAdminPlan(caller.planTier)].adminQuota);
@@ -3694,6 +3718,48 @@ app.post('/api/admin/member-tag', async (req, res) => {
   }
 });
 
+// 判断目标账号是否位于当前管理员的下级树中（包含多层下级，不包含自己或上级）
+async function isAdminInSubtree(targetId, ancestorId) {
+  const target = String(targetId || '');
+  const ancestor = String(ancestorId || '');
+  if (!target || !ancestor || target === ancestor) return false;
+  const seen = new Set();
+  let currentId = target;
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const snap = await db.ref(`admins/${currentId}`).once('value');
+    if (!snap.exists()) return false;
+    const record = snap.val() || {};
+    const parentId = String(record.parentAdminId || record.createdBy || '');
+    if (!parentId) return false;
+    if (parentId === ancestor) return true;
+    currentId = parentId;
+  }
+  return false;
+}
+
+// 当前登录账号资料：登录（包括2FA）后从服务器重新读取真实权限，避免旧缓存导致菜单丢失
+app.get('/api/admin/me', async (req, res) => {
+  try {
+    const auth = String(req.headers.authorization || '');
+    if (!auth.startsWith('Bearer ')) return res.status(403).json({ok:false,error:'forbidden'});
+    const token = auth.slice(7).trim();
+    if (!await isValidAdminToken(token)) return res.status(403).json({ok:false,error:'forbidden'});
+    const tokenSnap = await db.ref(`admins_by_token/${token}`).once('value');
+    const id = tokenSnap.exists() ? String(tokenSnap.val().id || '') : '';
+    if (!id) return res.status(403).json({ok:false,error:'forbidden'});
+    const snap = await db.ref(`admins/${id}`).once('value');
+    if (!snap.exists()) return res.status(404).json({ok:false,error:'admin not found'});
+    const a = snap.val() || {};
+    const entitlement = await getAdminEntitlement(id);
+    if (!entitlement.ok) return res.status(403).json({ok:false,error:'account_expired',expired:true,telegramContact:a.planContactTelegram || ''});
+    return res.json({ok:true,account:{id,nickname:a.nickname || id,permissions:a.permissions || {},isSuper:!!a.isSuper,accountType:a.accountType || 'admin',platform_id:a.platform_id || 'default',isActive:a.isActive !== false}});
+  } catch(e) {
+    console.error('admin me error',e);
+    return res.status(500).json({ok:false,error:'internal_server_error'});
+  }
+});
+
 // 管理员列表
 app.get('/api/admin/list', async (req, res) => {
   try {
@@ -3724,6 +3790,8 @@ app.get('/api/admin/list', async (req, res) => {
 
     const snap = await db.ref('admins').once('value');
     const list = [];
+    const adminsById = {};
+    if (snap.exists()) snap.forEach(child => { adminsById[String(child.key)] = child.val() || {}; });
     if (snap.exists()) {
       // Pre-load Firebase platforms for nickname lookup
       let firebasePlatforms = {};
@@ -3761,10 +3829,20 @@ app.get('/api/admin/list', async (req, res) => {
 
           // Platform isolation: non-super admin only sees admins on same platform
           if (!currentAdminIsSuper) {
-            // 普通管理员只查看自己直接创建的下级账号；不返回自身或上属账号。
-            const directParent = String(a.parentAdminId || a.createdBy || '');
-            if (!currentAdminId || directParent !== currentAdminId) return;
-            // 子账号继承创建者的平台；没有独立配置的平台归入 default。
+            const isSelf = String(a.id) === currentAdminId;
+            let isDescendant = false;
+            if (!isSelf) {
+              let parentId = String(a.parentAdminId || a.createdBy || '');
+              const seenParents = new Set();
+              while (parentId && !seenParents.has(parentId)) {
+                if (parentId === currentAdminId) { isDescendant = true; break; }
+                seenParents.add(parentId);
+                const parentRecord = adminsById[parentId];
+                if (!parentRecord) break;
+                parentId = String(parentRecord.parentAdminId || parentRecord.createdBy || '');
+              }
+            }
+            if (!isSelf && !isDescendant) return;
             if (currentAdminPlatform && platformId !== currentAdminPlatform) return;
           }
 
@@ -3841,6 +3919,14 @@ app.delete('/api/admin/delete', async (req, res) => {
     if (!snap.exists())
       return res.status(404).json({ ok: false, error: 'admin not found' });
 
+    const actorTokenSnap = await db.ref(`admins_by_token/${adminToken}`).once('value');
+    const actorId = actorTokenSnap.exists() ? String(actorTokenSnap.val().id || '') : '';
+    const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
+    const actor = actorSnap && actorSnap.exists() ? (actorSnap.val() || {}) : {};
+    const target = snap.val() || {};
+    if (!actorId || (actor.isSuper !== true && !(await isAdminInSubtree(String(id), actorId))))
+      return res.status(403).json({ok:false,error:'cannot_manage_this_account'});
+
     // 清理相关 token
     const tokenSnap = await db.ref('admins_by_token').once('value');
     if (tokenSnap.exists()) {
@@ -3879,6 +3965,14 @@ app.post('/api/admin/toggle-status', async (req, res) => {
     if (!snap.exists())
       return res.status(404).json({ ok: false, error: 'admin not found' });
 
+    const actorTokenSnap = await db.ref(`admins_by_token/${adminToken}`).once('value');
+    const actorId = actorTokenSnap.exists() ? String(actorTokenSnap.val().id || '') : '';
+    const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
+    const actor = actorSnap && actorSnap.exists() ? (actorSnap.val() || {}) : {};
+    const target = snap.val() || {};
+    if (!actorId || (actor.isSuper !== true && !(await isAdminInSubtree(String(id), actorId))))
+      return res.status(403).json({ok:false,error:'cannot_manage_this_account'});
+
     // 记录操作人
     let operatorIdToggle = 'system';
     try {
@@ -3913,6 +4007,13 @@ app.post('/api/admin/kick', async (req, res) => {
     const admin = snap.val();
     if (admin.isSuper)
       return res.status(403).json({ ok: false, error: 'cannot kick super admin' });
+
+    const actorTokenSnap = await db.ref(`admins_by_token/${adminToken}`).once('value');
+    const actorId = actorTokenSnap.exists() ? String(actorTokenSnap.val().id || '') : '';
+    const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
+    const actor = actorSnap && actorSnap.exists() ? (actorSnap.val() || {}) : {};
+    if (!actorId || (actor.isSuper !== true && !(await isAdminInSubtree(String(id), actorId))))
+      return res.status(403).json({ok:false,error:'cannot_manage_this_account'});
 
     // 清除该管理员的所有 token
     const tokenSnap = await db.ref('admins_by_token').once('value');
@@ -4018,7 +4119,7 @@ app.post('/api/admin/update-permissions', async (req, res) => {
     const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
     const actor = actorSnap && actorSnap.exists() ? actorSnap.val() : {};
     const target = snap.val() || {};
-    if (actor.isSuper !== true && String(target.parentAdminId || target.createdBy || '') !== actorId)
+    if (!actorId || (actor.isSuper !== true && !(await isAdminInSubtree(String(id), actorId))))
       return res.status(403).json({ok:false,error:'cannot_manage_this_account'});
 
     // 记录操作人
@@ -4059,6 +4160,17 @@ app.post('/api/admin/push-update', async (req, res) => {
     const { id } = req.body;
     if (!id)
       return res.status(400).json({ ok: false, error: 'missing id' });
+
+    const targetId = String(id);
+    const targetSnap = await db.ref(`admins/${targetId}`).once('value');
+    if (!targetSnap.exists()) return res.status(404).json({ok:false,error:'admin not found'});
+    const actorTokenSnap = await db.ref(`admins_by_token/${adminToken}`).once('value');
+    const actorId = actorTokenSnap.exists() ? String(actorTokenSnap.val().id || '') : '';
+    const actorSnap = actorId ? await db.ref(`admins/${actorId}`).once('value') : null;
+    const actor = actorSnap && actorSnap.exists() ? (actorSnap.val() || {}) : {};
+    const target = targetSnap.val() || {};
+    if (!actorId || (actor.isSuper !== true && !(await isAdminInSubtree(String(id), actorId))))
+      return res.status(403).json({ok:false,error:'cannot_manage_this_account'});
 
     // 记录操作人
     let operatorIdPush = 'system';
@@ -4254,14 +4366,7 @@ app.get('/api/admin/me', async (req, res) => {
       ok: true,
       id: admin.id,
       nickname: admin.nickname || admin.id,
-      permissions: {
-        recharge: !!(admin.permissions && admin.permissions.recharge),
-        withdraw: !!(admin.permissions && admin.permissions.withdraw),
-        buysell: !!(admin.permissions && admin.permissions.buysell),
-        admin: !!(admin.permissions && admin.permissions.admin),
-        balance_adjust: !!(admin.permissions && admin.permissions.balance_adjust),
-        loan: !!(admin.permissions && admin.permissions.loan)
-      },
+      permissions: (admin.permissions && typeof admin.permissions === 'object') ? admin.permissions : {},
       isSuper: !!admin.isSuper,
       accountType: admin.accountType || 'admin',
       platform_id: admin.platform_id || 'default'
@@ -4300,7 +4405,7 @@ app.get('/api/admin/account-status', async (req, res) => {
       }
     }
     const expired = entitlement.reason === 'expired';
-    return res.json({ok:true,canLogin:entitlement.ok && a.isActive !== false,telegramContact,expired:expired || !!(a.expiredLocked || a.expired_locked),expiredLocked:!!(a.expiredLocked || a.expired_locked),reason:entitlement.reason || null,expiresAt:adminExpiryMs(a) || null,planTier:a.planTier || 'STARTER',used:0,limit:Number(a.adminQuota ?? 0)});
+    return res.json({ok:true,canLogin:entitlement.ok && a.isActive !== false,telegramContact,expired,planTier:a.planTier || 'STARTER',used:0,limit:Number(a.adminQuota ?? 0)});
   } catch(e) { return res.status(500).json({ok:false}); }
 });
 
@@ -4392,16 +4497,8 @@ app.post('/api/admin/login-2fa', async (req, res) => {
     return res.json({
       ok: true,
       token,
-      id: String(adminId),
       nickname: admin.nickname || admin.id,
-      permissions: {
-        recharge: !!(admin.permissions && admin.permissions.recharge),
-        withdraw: !!(admin.permissions && admin.permissions.withdraw),
-        buysell: !!(admin.permissions && admin.permissions.buysell),
-        admin: !!(admin.permissions && admin.permissions.admin),
-        balance_adjust: !!(admin.permissions && admin.permissions.balance_adjust),
-        loan: !!(admin.permissions && admin.permissions.loan)
-      },
+      permissions: admin.permissions || {},
       isSuper: !!admin.isSuper,
       accountType: admin.accountType || 'admin',
       platform_id: admin.platform_id || 'default'
