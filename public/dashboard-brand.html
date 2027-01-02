@@ -1063,13 +1063,10 @@ body[data-theme="night"] #adminPlanQuotaModal [data-plan]{background:#243653!imp
             <th>币种</th>
             <th>估算 USDT</th>
             <th>状态</th>
-            <th>操作</th>
-            <th>操作人</th>
-            <th>备注</th>
           </tr>
         </thead>
 
-        <tbody id="bs_table"><tr><td colspan="12" class="small">点击搜索加载数据</td></tr></tbody>
+        <tbody id="bs_table"><tr><td colspan="9" class="small">点击搜索加载数据</td></tr></tbody>
       </table>
     </div>
 
@@ -3183,16 +3180,7 @@ function renderBuySellRow(o) {
   <td>${usdtAmt ? usdtAmt.toFixed(2) : '--'}</td>
 
   <!-- 状态 -->
-  <td><span class="badge" style="background:${isBuy?'#00c851':(o.status==='success'||o.status==='approved')?'#00c851':(o.status==='failed'||o.status==='rejected')?'#ff4444':o.status==='locked'?'#ffbb33':'#1976d2'};color:#fff">${isBuy?__('success'):displayStatus(o.status)}</span></td>
-
-  <!-- 操作按钮：buy 不显示，sell 显示 -->
-  <td>${isBuy ? '--' : renderActionButtons(o.orderId, 'buysell', o.processed, o.status, o.lockedBy || '')}</td>
-
-  <!-- 操作人 -->
-  <td>${o.operatorNickname || '--'}</td>
-
-  <!-- 备注：直接显示文字 -->
-  <td>${o.note || '--'}</td>
+  <td><span class="badge" style="background:${isBuy||['success','approved','completed'].includes(String(o.status||'').toLowerCase())?'#00c851':(o.status==='failed'||o.status==='rejected')?'#ff4444':o.status==='locked'?'#ffbb33':'#1976d2'};color:#fff">${isBuy||['success','approved','completed'].includes(String(o.status||'').toLowerCase())?__('success'):displayStatus(o.status)}</span></td>
 </tr>`;
 }
 /* 🔥 加在这里 */
@@ -3782,7 +3770,7 @@ async function bs_search(){
   const sideVal = $('#bs_side').value;
 
   const tbody = $('#bs_table');
-  tbody.innerHTML = `<tr><td colspan="12">${__('loading')}</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="9">${__('loading')}</td></tr>`;
 
   try{
     const all = await fetchAll();
@@ -3809,7 +3797,7 @@ async function bs_search(){
     }
 
     if(!list.length){
-      tbody.innerHTML = `<tr><td colspan="12">${__('noRecords')}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9">${__('noRecords')}</td></tr>`;
       window.buySellPNL = 0;   // ✅ 保证变量存在
       return;
     }
@@ -3843,7 +3831,7 @@ async function bs_search(){
 
   }catch(e){
     console.error(e);
-    tbody.innerHTML = `<tr><td colspan="12">${__('loadFailed')}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9">${__('loadFailed')}</td></tr>`;
     window.buySellPNL = 0; // 容错
   }
 }
@@ -5318,8 +5306,9 @@ async function confirmRecharge(orderId) {
 // ===== 状态显示中文化（只影响显示）=====
 function displayStatus(status){
   switch(String(status).toLowerCase()){
-    case 'success': 
+    case 'success':
     case 'approved':
+    case 'completed':
       return __('success');
 
     case 'failed':

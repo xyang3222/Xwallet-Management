@@ -42,6 +42,9 @@ function withImageUpload(parser) {
   
 
 const app = express();
+// Railway/edge reverse proxy: trust the single platform proxy so req.ip resolves
+// to the originating client instead of the internal proxy address.
+app.set('trust proxy', 1);
 app.disable('etag');
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
@@ -2795,7 +2798,7 @@ async function handleBuySellRequest(req, res){
       const existing = await db.ref(`orders/buysell/${sellId}`).once('value');
       const existingOrder = existing.val() || {};
       if(existingOrder.userId === uid && existingOrder.side === 'sell' && existingOrder.processed === true){
-        return res.json({ ok:true, orderId:sellId, processed:true, status:'completed', duplicate:true });
+        return res.json({ ok:true, orderId:sellId, processed:true, status:'success', duplicate:true });
       }
       return res.status(409).json({ ok:false, error:'duplicate-or-processing-order' });
     }
@@ -2834,7 +2837,7 @@ async function handleBuySellRequest(req, res){
 
     const newBalance = safeNumber((creditTx.snapshot.val() || {}).balance, 0);
     await sellOrderRef.update({
-      status:'completed', processed:true, deducted:false,
+      status:'success', processed:true, deducted:false,
       executedPrice:marketPrice, executedAt:now(), amount:proceeds, coinQty:sellQty
     });
     await sellLockRef.update({ status:'completed', executedAt:now(), price:marketPrice, proceeds });
@@ -2843,10 +2846,10 @@ async function handleBuySellRequest(req, res){
       type:'buysell', typeName:'buysell', userId:uid,
       order:{ orderId:savedId, userId:uid, side:'sell', coin:coinCode,
         amount:proceeds, coinQty:sellQty, executedPrice:marketPrice,
-        status:'completed', processed:true }
+        status:'success', processed:true }
     });
     return res.json({
-      ok:true, orderId:savedId, processed:true, status:'completed',
+      ok:true, orderId:savedId, processed:true, status:'success',
       executedPrice:marketPrice, coinQty:sellQty, amount:proceeds, balance:newBalance
     });
   } catch(e){
@@ -2863,6 +2866,13 @@ app.post('/api/order/buysell', handleBuySellRequest);
 /* ---------------------------------------------------------
    Recharge endpoint
 --------------------------------------------------------- */
+function getRequestClientIp(req) {
+  let ip = String((req && req.ip) || (req && req.socket && req.socket.remoteAddress) || '').trim();
+  if (ip.includes(',')) ip = ip.split(',')[0].trim();
+  ip = ip.replace(/^::ffff:/i, '');
+  return ip || null;
+}
+
 async function handleRechargeRequest(req, res) {
   try {
     if(!db) return res.json({ ok:false, error:'no-db' });
@@ -2883,7 +2893,12 @@ async function handleRechargeRequest(req, res) {
       return res.status(403).json({ ok:false, error:'Account abnormal, recharge prohibited' });
     }
 
-    const id = await saveOrder('recharge', payload);
+    // Never trust a client-supplied IP field; record the address resolved by
+    // the server from the trusted reverse-proxy chain.
+    const id = await saveOrder('recharge', {
+      ...payload,
+      ip: getRequestClientIp(req)
+    });
     return res.json({ ok:true, orderId: id });
   } catch(e){ console.error(e); return res.status(500).json({ ok:false, error:e.message }); }
 }
