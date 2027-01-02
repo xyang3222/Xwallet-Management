@@ -836,6 +836,52 @@ body[data-theme="eyecare"] .admin-dropdown .admin-menu .lang-list .lang-opt:hove
 body[data-theme="eyecare"] .theme-dropdown .theme-menu{background:#faf3e0}
 body[data-theme="eyecare"] .theme-dropdown .theme-menu .theme-opt{color:#5c4a3a}
 body[data-theme="eyecare"] .theme-dropdown .theme-menu .theme-opt:hover{background:#efe4cc}
+
+/* Frontend ad manager controls and cards follow the dashboard theme. */
+#frontendAdsCard .frontend-ad-upload,
+#frontendAdsCard input:not([type="file"]),
+#frontendAdsCard textarea,
+#frontendAdsCard select {
+  color: var(--text, inherit);
+  background: var(--input-bg, transparent);
+  border-color: var(--border, currentColor);
+}
+#frontendAdsCard .frontend-ad-upload {
+  background: var(--input-bg, transparent) !important;
+  color: var(--text, inherit) !important;
+}
+#frontendAdsCard .frontend-ad-upload input[type="file"] {
+  color: var(--text, inherit);
+  background: transparent;
+  max-width: 230px;
+}
+#frontendAdsCard input[type="file"]::file-selector-button {
+  color: var(--text, inherit);
+  background: var(--surface, var(--input-bg, transparent));
+  border: 1px solid var(--border, currentColor);
+  border-radius: 5px;
+  padding: 5px 9px;
+  margin-right: 8px;
+}
+#frontendAdsCard .frontend-ad-upload-hint {
+  color: var(--muted, var(--text, inherit));
+}
+#frontendAdsCard input:focus,
+#frontendAdsCard textarea:focus,
+#frontendAdsCard select:focus {
+  outline-color: var(--accent, #3b82f6);
+}
+#frontendAdsList .frontend-ad-item {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  margin: 10px 0;
+  border: 1px solid var(--border, #40516d);
+  border-radius: 9px;
+  background: var(--card-bg, var(--surface, transparent));
+  color: var(--text, inherit);
+}
 </style>
 <script>
 (function(){
@@ -1295,7 +1341,12 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
       <label><input type="checkbox" value="balance_adjust"> <span data-i18n="text" data-key="balanceAdjust">加减操作</span></label>
       <label><input type="checkbox" value="loan"> <span data-i18n="text" data-key="loanPermission">贷款</span></label>
       <label id="newAdminPermissionLabel"><input type="checkbox" value="admin"> <span data-i18n="text" data-key="admin">Admin</span></label>
-<button class="primary" id="btnRefreshAdmins" type="button" onclick="loadAdmins()" style="margin-right:8px">刷新</button>
+
+      <select id="newAdminPlatform" style="margin-left:8px;padding:6px 10px;border:1px solid #ddd;border-radius:6px;font-size:13px">
+        <option value="default">所属平台：Default</option>
+      </select>
+
+      <button class="primary" id="btnRefreshAdmins" type="button" onclick="loadAdmins()" style="margin-right:8px">刷新</button>
       <button class="primary" onclick="createAdmin()" data-i18n="text" data-key="createAdmin">新增管理员</button>
     </div>
     <div id="adminQuotaSummary" class="small" style="margin:8px 0;color:#777"></div>
@@ -1307,6 +1358,7 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
           <th data-i18n="text" data-key="permissions">权限</th>
           <th data-i18n="text" data-key="loginLink">登录链接</th>
           <th>创建时间</th>
+          <th id="adminPlatformHeader">所属平台</th>
           <th data-i18n="text" data-key="status">状态</th>
           <th>2FA</th>
           <th data-i18n="text" data-key="operation">操作</th>
@@ -1314,7 +1366,7 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
         </tr>
       </thead>
       <tbody id="adminTable">
-        <tr><td colspan="8"><span data-i18n="text" data-key="loading">加载中...</span></td></tr>
+        <tr><td colspan="9"><span data-i18n="text" data-key="loading">加载中...</span></td></tr>
       </tbody>
     </table>
   </div>
@@ -1348,7 +1400,7 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
     <div class="page-title" style="font-size:16px">前端广告推送管理</div>
     <div class="filters" style="align-items:center">
       <input id="frontendAdTitle" placeholder="广告标题" style="min-width:180px">
-      <label class="frontend-ad-upload" style="min-width:190px;max-width:220px;display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--border,#b8c7d9);border-radius:6px;background:var(--card-bg,var(--surface,#fff));color:var(--text,#17243a);box-sizing:border-box">上传广告图片 <input id="frontendAdImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:block;min-width:0;max-width:145px;width:100%;color:inherit;background:transparent"></label>
+      <label class="frontend-ad-upload" style="min-width:220px;display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border,#40516d);border-radius:6px;background:var(--input-bg,#15243d);box-sizing:border-box">上传 <input id="frontendAdImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:block;min-width:0;max-width:230px;width:100%;color:var(--text,#eaf2ff)"></label><span class="frontend-ad-upload-hint small">图片格式需为 PNG/JPG/WEBP/GIF，且不超过 10MB</span>
       <input id="frontendAdButtonLabel" placeholder="左侧按钮文字（可选）" style="min-width:150px">
       <input id="frontendAdButtonUrl" placeholder="左侧跳转链接（可选）" style="min-width:200px">
       <input id="frontendAdButton2Label" placeholder="右侧按钮文字（可选）" style="min-width:150px">
@@ -1363,29 +1415,81 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
   <!-- 平台管理（仅超级管理员可见） -->
   
 
-  <!-- Security tools grouped in one parent card; each tool remains an independent panel. -->
-  <div class="card" id="adminSecurityToolsCard" style="margin-bottom:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;align-items:stretch">
-    <section style="border:1px solid var(--border,#40516d);border-radius:8px;padding:12px;min-width:0">
-      <div class="page-title" style="font-size:16px">Google 二级验证码（2FA）</div>
-      <div class="filters"><input id="gaAdminId" placeholder="管理员账号" style="width:100%"><button class="primary" onclick="generateGoogle2FA()">生成绑定</button></div>
-      <div id="gaBox" style="display:none;margin-top:12px"><div class="small">请使用 Google Authenticator 扫码：</div><img id="gaQr" style="margin:8px 0" src=""><input id="gaCode" placeholder="输入 6 位验证码"><button class="primary" onclick="verifyGoogle2FA()">确认绑定</button></div>
-    </section>
-    <section style="border:1px solid var(--border,#40516d);border-radius:8px;padding:12px;min-width:0">
-      <div class="page-title" style="font-size:16px">重置管理员登录密码</div>
-      <div class="filters"><input id="resetAdminId" placeholder="管理员账号"><input id="resetAdminPassword" placeholder="新登录密码"><button class="primary" onclick="resetAdminLoginPassword()">重置</button></div>
-    </section>
-    <section style="border:1px solid var(--border,#40516d);border-radius:8px;padding:12px;min-width:0">
-      <div class="page-title" style="font-size:16px">重置用户提款密码</div>
-      <div class="filters">
-        <select id="verifyType"><option value="address">钱包地址</option><option value="order">订单号</option><option value="userid">用户ID</option></select>
-        <input id="searchWithdrawWallet" placeholder="已提款的钱包地址">
-        <input id="searchWithdrawOrder" placeholder="订单号（当选择订单号校验时填写）">
-        <input id="searchWithdrawUserId" placeholder="用户ID">
-        <input id="newWithdrawPassword" type="password" placeholder="新提款密码">
-        <button class="primary" onclick="resetWithdrawPassword()">重置</button>
-      </div>
-    </section>
+  <!-- Google 2FA -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="page-title" style="font-size:16px">Google 二级验证码（2FA）</div>
+
+    <div class="filters">
+      <input id="gaAdminId" placeholder="管理员账号" style="width:100%">
+      <button class="primary" onclick="generateGoogle2FA()">生成绑定</button>
+    </div>
+
+    <div id="gaBox" style="display:none;margin-top:12px">
+      <div class="small">请使用 Google Authenticator 扫码：</div>
+      <img id="gaQr" style="margin:8px 0" src="">
+      <input id="gaCode" placeholder="输入 6 位验证码">
+      <button class="primary" onclick="verifyGoogle2FA()">确认绑定</button>
+    </div>
   </div>
+
+  <!-- 管理员密码重置 -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="page-title" style="font-size:16px">重置管理员登录密码</div>
+
+    <div class="filters">
+      <input id="resetAdminId" placeholder="管理员账号">
+      <input id="resetAdminPassword" placeholder="新登录密码">
+      <button class="primary" onclick="resetAdminLoginPassword()">重置</button>
+    </div>
+  </div>
+
+  <!-- 用户提款密码重置 -->
+<!-- 用户提款密码重置 -->
+<div class="card">
+  <div class="page-title" style="font-size:16px">重置用户提款密码</div>
+
+  <div class="filters">
+
+    <!-- 校验方式 -->
+    <select id="verifyType">
+      <option value="address">钱包地址</option>
+      <option value="order">订单号</option>
+      <option value="userid">用户ID</option>
+    </select>
+
+    <!-- 已提款的钱包地址 -->
+    <input
+      id="searchWithdrawWallet"
+      placeholder="已提款的钱包地址"
+    >
+
+    <!-- 提款订单号 -->
+    <input
+      id="searchWithdrawOrder"
+      placeholder="订单号（当选择订单号校验时填写）"
+    >
+
+    <!-- 用户ID（新增） -->
+    <input
+      id="searchWithdrawUserId"
+      placeholder="用户ID"
+    >
+
+    <!-- 新提款密码 -->
+    <input
+      id="newWithdrawPassword"
+      type="password"
+      placeholder="新提款密码"
+    >
+
+    <button
+      class="primary"
+      onclick="resetWithdrawPassword()"
+    >重置</button>
+
+  </div>
+</div>
+
 </div>
 
     <div class="footer-note">系统生成：<span id="genTime"></span></div>
@@ -5917,12 +6021,20 @@ async function loadAdmins(){
   if (btn) { btn.disabled = true; btn.textContent = '刷新中...'; }
   try {
     // Hide platform dropdown for non-super admins
-    // Platform selector and platform column were removed from the admin account UI.
+    const platformSelectEl = document.getElementById('newAdminPlatform');
+    if (platformSelectEl) {
+      platformSelectEl.style.display = isSuperAdmin() ? '' : 'none';
+    }
+    // Hide platform column header for non-super admins
+    const platformHeader = document.getElementById('adminPlatformHeader');
+    if (platformHeader) {
+      platformHeader.style.display = isSuperAdmin() ? '' : 'none';
+    }
     const r = await fetch('/api/admin/list', { headers: authHeaders() });
     const j = await r.json();
     if (!j.ok) {
       showCenterNotify('加载管理员列表失败: ' + (j.error || '未知'));
-      try { document.getElementById('adminTable').innerHTML = '<tr><td colspan="8">加载失败: ' + (j.error || '未知') + '</td></tr>'; } catch(e2) {}
+      try { document.getElementById('adminTable').innerHTML = '<tr><td colspan="9">加载失败: ' + (j.error || '未知') + '</td></tr>'; } catch(e2) {}
       if (btn) { btn.disabled = false; btn.textContent = origText; }
       return;
     }
@@ -5997,7 +6109,7 @@ function renderAdminTable(admins){
   if (!tbody) { console.error('[renderAdminTable] adminTable element not found'); return; }
   // Safety: ensure admins is an array
   if (!Array.isArray(admins)) {
-    tbody.innerHTML = '<tr><td colspan="8">数据格式错误</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9">数据格式错误</td></tr>';
     return;
   }
   // 过滤掉空白ID的异常账号
@@ -6005,9 +6117,10 @@ function renderAdminTable(admins){
   // 过滤掉"发财"
   admins = admins.filter(a => String(a.id) !== '发财');
   if (!admins.length) {
-    tbody.innerHTML = '<tr><td colspan="8">暂无管理员</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9">暂无管理员</td></tr>';
     return;
   }
+  const showPlatformCol = isSuperAdmin();
   let html = '';
   // 非超级管理员只显示自己直接创建的下级账号；不显示自己或上级账号信息。
   if (!isSuperAdmin()) {
@@ -6022,6 +6135,8 @@ function renderAdminTable(admins){
     const toggleClass = a.isActive ? 'secondary' : 'primary';
     const star = a.isSuper ? ' <span style="color:gold">★</span>' : '';
     const uniqueUrl = window.location.origin + window.location.pathname + '?login=' + encodeURIComponent(a.id);
+    const platformName = a.platform_name || a.platform_id || 'Default';
+    const platformCol = showPlatformCol ? '<td><span style="font-weight:600">' + escHtml1(platformName) + '</span></td>' : '';
 
     const createTime = a.created ? new Date(a.created).toLocaleString('zh-CN') : '--';
     const operatorName = a.last_operator || a.createdBy || '--';
@@ -6041,6 +6156,7 @@ function renderAdminTable(admins){
         '<br><button class="primary" style="padding:2px 6px;font-size:11px" onclick="copyLoginLink(\'' + escHtml1(uniqueUrl) + '\')">复制登录链接</button>' +
       '</td>' +
       '<td>' + escHtml1(createTime) + '</td>' +
+      platformCol +
       '<td><span style="color:' + statusColor + '">' + escHtml1(a.status) + '</span> · ' + activeLabel + '</td>' +
       '<td>' + (a._2fa_bound ? '<span style="color:green">已绑定</span>' : '<span style="color:#999">未绑定</span>') + '</td>' +
       '<td>' +
@@ -6065,12 +6181,17 @@ async function createAdmin(){
   const idEl = document.getElementById('newAdminId');
   const nickEl = document.getElementById('newAdminNickname');
   const pwEl = document.getElementById('newAdminPassword');
+  const platformEl = document.getElementById('newAdminPlatform');
   const id = idEl ? idEl.value.trim() : '';
   const nickname = nickEl ? nickEl.value.trim() : '';
   const password = pwEl ? pwEl.value : '';
   // Non-super admin: auto-set platform to own platform, ignore dropdown
   let platformId = 'default';
-  if (!isSuperAdmin()) platformId = getAdminPlatform() || 'default';
+  if (isSuperAdmin()) {
+    platformId = platformEl ? platformEl.value : 'default';
+  } else {
+    platformId = getAdminPlatform() || 'default';
+  }
   if (!id || !password) return showCenterNotify('请输入管理员账号和密码');
 
   const cb = name => {
@@ -7065,14 +7186,14 @@ async function loadFrontendAds(){
  const card=document.getElementById('frontendAdsCard');if(!card||!isSuperAdmin())return;card.style.display='';
  const box=document.getElementById('frontendAdsList');if(box)box.textContent='加载中…';
  try{const r=await fetch('/api/admin/frontend-ads',{headers:authHeaders(),cache:'no-store'}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'加载失败');frontendAdsCache=j.ads||[];
- box.innerHTML=frontendAdsCache.length?frontendAdsCache.map(a=>`<div style="padding:10px;margin:8px 0;border:1px solid var(--border,#40516d);border-radius:8px"><strong>${escHtml1(a.title||'')}</strong> <span class="small">${a.active?'已发布':'已停用'}</span><div class="small" style="margin:5px 0">${escHtml1(a.message||'')}</div>${a.imageData?`<img src="${a.imageData}" alt="" style="display:block;max-width:180px;max-height:100px;object-fit:cover;border-radius:8px;margin:6px 0">`:''}<div class="filters"><button type="button" class="primary" onclick="toggleFrontendAd('${escHtml1(a.id)}',true)">重新发布</button><button type="button" onclick="toggleFrontendAd('${escHtml1(a.id)}',false)">停用</button><button type="button" onclick="editFrontendAd('${escHtml1(a.id)}')">编辑</button><button class="danger" type="button" onclick="deleteFrontendAd('${escHtml1(a.id)}')">删除</button></div></div>`).join(''):'<div class="small">暂无广告</div>';
+ box.innerHTML=frontendAdsCache.length?frontendAdsCache.map(a=>`<div class="frontend-ad-item"><strong>${escHtml1(a.title||'')}</strong> <span class="small">${a.active?'已发布':'已停用'}</span><div class="small" style="margin:5px 0">${escHtml1(a.message||'')}</div>${a.imageData?`<img src="${a.imageData}" alt="" style="display:block;max-width:180px;max-height:100px;object-fit:cover;border-radius:8px;margin:6px 0">`:''}<div class="filters"><button type="button" class="primary" onclick="toggleFrontendAd('${escHtml1(a.id)}',true)">重新发布</button><button type="button" onclick="toggleFrontendAd('${escHtml1(a.id)}',false)">停用</button><button type="button" onclick="editFrontendAd('${escHtml1(a.id)}')">编辑</button><button class="danger" type="button" onclick="deleteFrontendAd('${escHtml1(a.id)}')">删除</button></div></div>`).join(''):'<div class="small">暂无广告</div>';
  }catch(e){box.textContent='加载失败：'+e.message;}
 }
 
 function cancelFrontendAdEdit(){editingFrontendAdId='';['frontendAdTitle','frontendAdMessage','frontendAdButtonLabel','frontendAdButtonUrl','frontendAdButton2Label','frontendAdButton2Url'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});const file=document.getElementById('frontendAdImageFile');if(file)file.value='';const active=document.getElementById('frontendAdActive');if(active)active.checked=true;const status=document.getElementById('frontendAdStatus');if(status)status.textContent='已取消编辑';}
 function editFrontendAd(id){const a=frontendAdsCache.find(x=>String(x.id)===String(id));if(!a)return;editingFrontendAdId=String(id);document.getElementById('frontendAdTitle').value=a.title||'';document.getElementById('frontendAdMessage').value=a.message||'';document.getElementById('frontendAdButtonLabel').value=a.buttons?.[0]?.label||a.buttonLabel||'';document.getElementById('frontendAdButtonUrl').value=a.buttons?.[0]?.url||a.buttonUrl||'';document.getElementById('frontendAdButton2Label').value=a.buttons?.[1]?.label||'';document.getElementById('frontendAdButton2Url').value=a.buttons?.[1]?.url||'';document.getElementById('frontendAdActive').checked=!!a.active;document.getElementById('frontendAdStatus').textContent='正在编辑：'+a.title;document.getElementById('frontendAdTitle').scrollIntoView({behavior:'smooth',block:'center'});}
 async function saveFrontendAd(){
- const file=document.getElementById('frontendAdImageFile').files[0];let imageData='';if(file){if(!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)||file.size>2*1024*1024){document.getElementById('frontendAdStatus').textContent='图片格式需为 PNG/JPG/WEBP/GIF，且不超过 2MB';return;}imageData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result||''));reader.onerror=reject;reader.readAsDataURL(file);});}else if(editingFrontendAdId){const existing=frontendAdsCache.find(x=>String(x.id)===editingFrontendAdId);imageData=String(existing&&existing.imageData||'');}
+ const file=document.getElementById('frontendAdImageFile').files[0];let imageData='';if(file){if(!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)||file.size>10*1024*1024){document.getElementById('frontendAdStatus').textContent='图片格式需为 PNG/JPG/WEBP/GIF，且不超过 10MB';return;}imageData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result||''));reader.onerror=reject;reader.readAsDataURL(file);});}else if(editingFrontendAdId){const existing=frontendAdsCache.find(x=>String(x.id)===editingFrontendAdId);imageData=String(existing&&existing.imageData||'');}
  const buttons=[{label:document.getElementById('frontendAdButtonLabel').value.trim(),url:document.getElementById('frontendAdButtonUrl').value.trim()},{label:document.getElementById('frontendAdButton2Label').value.trim(),url:document.getElementById('frontendAdButton2Url').value.trim()}].filter(x=>x.label&&x.url);
  const payload={title:document.getElementById('frontendAdTitle').value.trim(),message:document.getElementById('frontendAdMessage').value.trim(),imageData,buttons,active:document.getElementById('frontendAdActive').checked};
  const status=document.getElementById('frontendAdStatus');try{const r=await fetch(editingFrontendAdId?'/api/admin/frontend-ads/'+encodeURIComponent(editingFrontendAdId):'/api/admin/frontend-ads',{method:editingFrontendAdId?'PUT':'POST',headers:authHeaders(),body:JSON.stringify(payload)}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'发布失败');editingFrontendAdId='';['frontendAdTitle','frontendAdMessage','frontendAdButtonLabel','frontendAdButtonUrl','frontendAdButton2Label','frontendAdButton2Url'].forEach(id=>document.getElementById(id).value='');document.getElementById('frontendAdImageFile').value='';status.textContent='发布成功';loadFrontendAds();}catch(e){status.textContent='发布失败：'+e.message;}
