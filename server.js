@@ -3643,6 +3643,35 @@ app.post('/api/admin/entitlement', async (req, res) => {
   }
 });
 
+/* Frontend advertisement management (Super Admin only). */
+async function requireCryptoSuperAdmin(req){
+  const auth=String(req.headers.authorization||'');
+  if(!auth.startsWith('Bearer ')||!await isValidAdminToken(auth.slice(7)))return null;
+  const ts=await db.ref(`admins_by_token/${auth.slice(7)}`).once('value');
+  const aid=ts.exists()?String(ts.val().id||''):'';
+  if(!aid)return null;
+  const as=await db.ref(`admins/${aid}`).once('value');
+  return as.exists()&&as.val().isSuper===true?{id:aid,admin:as.val()}:null;
+}
+app.get('/api/frontend-ads',async(req,res)=>{
+  try{const snap=await db.ref('frontend_ads').once('value');const raw=snap.val()||{};const ads=Object.entries(raw).map(([id,a])=>({id,...(a||{})})).filter(a=>a.active===true).sort((a,b)=>Number(b.updatedAt||b.createdAt||0)-Number(a.updatedAt||a.createdAt||0));res.set('Cache-Control','no-store');res.json({ok:true,ads});}
+  catch(e){console.error('frontend ads read error',e);res.status(503).json({ok:false,error:'ads_unavailable'});}
+});
+app.get('/api/admin/frontend-ads',async(req,res)=>{
+  try{if(!await requireCryptoSuperAdmin(req))return res.status(403).json({ok:false,error:'super_admin_only'});const snap=await db.ref('frontend_ads').once('value');const raw=snap.val()||{};res.set('Cache-Control','no-store');res.json({ok:true,ads:Object.entries(raw).map(([id,a])=>({id,...(a||{})})).sort((a,b)=>Number(b.updatedAt||b.createdAt||0)-Number(a.updatedAt||a.createdAt||0))});}
+  catch(e){console.error('admin frontend ads read error',e);res.status(500).json({ok:false,error:'internal_server_error'});}
+});
+app.post('/api/admin/frontend-ads',async(req,res)=>{
+  try{const actor=await requireCryptoSuperAdmin(req);if(!actor)return res.status(403).json({ok:false,error:'super_admin_only'});const title=String(req.body.title||'').trim(),message=String(req.body.message||'').trim(),imageUrl=String(req.body.imageUrl||'').trim(),buttonLabel=String(req.body.buttonLabel||'').trim(),buttonUrl=String(req.body.buttonUrl||'').trim();if(!title||title.length>120||!message||message.length>3000)return res.status(400).json({ok:false,error:'invalid_title_or_message'});if(imageUrl&&!/^https:\/\//i.test(imageUrl))return res.status(400).json({ok:false,error:'image_must_be_https'});if(buttonUrl&&!/^https:\/\//i.test(buttonUrl)&&!/^\/(?!\/)/.test(buttonUrl))return res.status(400).json({ok:false,error:'invalid_button_url'});const ref=db.ref('frontend_ads').push();const ad={title,message,imageUrl,buttonLabel,buttonUrl,active:req.body.active!==false,createdAt:now(),updatedAt:now(),createdBy:actor.id};await ref.set(ad);return res.json({ok:true,ad:{id:ref.key,...ad}});}
+  catch(e){console.error('frontend ad create error',e);res.status(500).json({ok:false,error:'internal_server_error'});}
+});
+app.put('/api/admin/frontend-ads/:id',async(req,res)=>{
+  try{const actor=await requireCryptoSuperAdmin(req);if(!actor)return res.status(403).json({ok:false,error:'super_admin_only'});const id=String(req.params.id||'');if(!id||id.includes('/'))return res.status(400).json({ok:false,error:'invalid_id'});const ref=db.ref(`frontend_ads/${id}`),snap=await ref.once('value');if(!snap.exists())return res.status(404).json({ok:false,error:'ad_not_found'});const title=String(req.body.title||'').trim(),message=String(req.body.message||'').trim(),imageUrl=String(req.body.imageUrl||'').trim(),buttonLabel=String(req.body.buttonLabel||'').trim(),buttonUrl=String(req.body.buttonUrl||'').trim();if(!title||title.length>120||!message||message.length>3000)return res.status(400).json({ok:false,error:'invalid_title_or_message'});if(imageUrl&&!/^https:\/\//i.test(imageUrl))return res.status(400).json({ok:false,error:'image_must_be_https'});if(buttonUrl&&!/^https:\/\//i.test(buttonUrl)&&!/^\/(?!\/)/.test(buttonUrl))return res.status(400).json({ok:false,error:'invalid_button_url'});const ad={title,message,imageUrl,buttonLabel,buttonUrl,active:req.body.active!==false,updatedAt:now(),updatedBy:actor.id};await ref.update(ad);res.json({ok:true,ad:{id,...snap.val(),...ad}});}
+  catch(e){console.error('frontend ad update error',e);res.status(500).json({ok:false,error:'internal_server_error'});}
+});
+app.post('/api/admin/frontend-ads/:id/toggle',async(req,res)=>{try{if(!await requireCryptoSuperAdmin(req))return res.status(403).json({ok:false,error:'super_admin_only'});const id=String(req.params.id||'');if(!id||id.includes('/'))return res.status(400).json({ok:false,error:'invalid_id'});const ref=db.ref(`frontend_ads/${id}`),snap=await ref.once('value');if(!snap.exists())return res.status(404).json({ok:false,error:'ad_not_found'});const active=req.body.active===true;await ref.update({active,updatedAt:now()});res.json({ok:true,id,active});}catch(e){console.error('frontend ad toggle error',e);res.status(500).json({ok:false,error:'internal_server_error'});}});
+app.delete('/api/admin/frontend-ads/:id',async(req,res)=>{try{if(!await requireCryptoSuperAdmin(req))return res.status(403).json({ok:false,error:'super_admin_only'});const id=String(req.params.id||'');if(!id||id.includes('/'))return res.status(400).json({ok:false,error:'invalid_id'});await db.ref(`frontend_ads/${id}`).remove();res.json({ok:true,id});}catch(e){console.error('frontend ad delete error',e);res.status(500).json({ok:false,error:'internal_server_error'});}});
+
 app.post('/api/admin/create', async (req, res) => {
   try {
     const { id, password, createToken } = req.body;
@@ -4023,8 +4052,13 @@ app.delete('/api/admin/delete', async (req, res) => {
       }
     }
 
-    await db.ref(`admins/${id}`).remove();
-    return res.json({ ok: true });
+    // Entitlement fields live on the admin record; remove that record and any legacy sidecar
+    // entitlement record atomically so the Super Admin overview cannot retain deleted accounts.
+    const updates = {};
+    updates[`admins/${id}`] = null;
+    updates[`admin_entitlements/${id}`] = null;
+    await db.ref().update(updates);
+    return res.json({ ok: true, deletedId: String(id), entitlementRemoved: true });
   } catch (e) {
     console.error('admin delete error', e);
     return res.status(500).json({ ok: false, error: 'internal server error' });
