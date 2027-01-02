@@ -200,7 +200,14 @@ async function sendPlatformTelegram(platformId, message, photoData, type = '') {
           const fbPlanChats = String(p.plan_chat_ids || '').split(',').map(s => s.trim()).filter(Boolean);
           const fbLoanToken = String(p.loan_bot_token || '').trim();
           const fbLoanChats = String(p.loan_chat_ids || '').split(',').map(s => s.trim()).filter(Boolean);
-          if (fbToken && fbChats.length > 0) {
+          const hasAnyPlatformTelegramConfig =
+            (fbToken && fbChats.length > 0) ||
+            (fbRechargeToken && fbRechargeChats.length > 0) ||
+            (fbWithdrawToken && fbWithdrawChats.length > 0) ||
+            (fbTradeToken && fbTradeChats.length > 0) ||
+            (fbPlanToken && fbPlanChats.length > 0) ||
+            (fbLoanToken && fbLoanChats.length > 0);
+          if (hasAnyPlatformTelegramConfig) {
             cfg = {
               platform_id: platformId,
               bot_token: fbToken,
@@ -2150,7 +2157,8 @@ app.post('/wallet/:uid/deduct', async (req, res) => {
       rateMin,
       rateMax,
       days,
-      timestamp: createdAt
+      timestamp: createdAt,
+      platform_id: await resolvePlatformIdFromRequest(req, req.body.platform_id)
     };
 
     // If this ID already exists, return the original result without deducting again.
@@ -2545,12 +2553,66 @@ app.post('/api/admin/balance', async (req, res) => {
 
 
 /* ---------------------------------------------------------
+   Resolve platform from explicit ID or the requesting site's domain.
+   Supports frontends calling this Railway backend cross-origin: Origin/Referer
+   carry the storefront domain even when req.hostname is the Railway host.
+--------------------------------------------------------- */
+function normalizePlatformDomain(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+    return new URL(withScheme).hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  } catch (e) {
+    return raw.toLowerCase().replace(/^https?:\/\//, '').split(/[/:?#]/)[0].replace(/^www\./, '').replace(/\.$/, '');
+  }
+}
+
+async function resolvePlatformIdFromRequest(req, explicitPlatformId) {
+  const explicit = String(explicitPlatformId || '').trim();
+  if (explicit) return explicit;
+  if (!db) return 'default';
+
+  const candidates = [];
+  const origin = req && req.headers && req.headers.origin;
+  const referer = req && (req.headers.referer || req.headers.referrer);
+  const host = req && (req.headers['x-forwarded-host'] || req.headers.host || req.hostname);
+  for (const value of [origin, referer, host]) {
+    const domain = normalizePlatformDomain(value);
+    if (domain && !candidates.includes(domain)) candidates.push(domain);
+  }
+  if (!candidates.length) return 'default';
+
+  try {
+    const snap = await db.ref('platforms').once('value');
+    let match = null;
+    if (snap.exists()) {
+      snap.forEach(child => {
+        const platform = child.val() || {};
+        const id = String(platform.id || child.key || '').trim();
+        const configuredDomain = normalizePlatformDomain(platform.domain);
+        if (id && id !== 'default' && configuredDomain && candidates.includes(configuredDomain) && platform.isActive !== false) {
+          match = id;
+        }
+      });
+    }
+    if (match) {
+      console.log('[PLATFORM] Resolved request domain to platform:', match);
+      return match;
+    }
+  } catch (e) {
+    console.error('[PLATFORM] Domain resolution failed:', e.message);
+  }
+  return 'default';
+}
+
+/* ---------------------------------------------------------
    Save Order (centralized)
    - ensures coin is preserved, writes user_orders
    - includes 'processed' flag to prevent double-processing by admin
    - broadcasts both 'new' and buysell events so admin UI and wallet UI both receive
 --------------------------------------------------------- */
-async function saveOrder(type, data) {
+async function saveOrder(type, data, req = null) {
 
   if (!db) return null;
 
@@ -2594,6 +2656,8 @@ async function saveOrder(type, data) {
 
   const id = clean.orderId || genOrderId(type.toUpperCase());
 
+  const resolvedPlatformId = await resolvePlatformIdFromRequest(req, clean.platform_id);
+
   const payload = {
     ...clean,
 
@@ -2612,7 +2676,7 @@ async function saveOrder(type, data) {
     wallet: clean.wallet || null,
 
     // platform_id: 默认 'default'，兼容历史数据
-    platform_id: clean.platform_id || 'default',
+    platform_id: resolvedPlatformId,
 
     // ✅ estimate 修复
     estimate:
@@ -2783,7 +2847,7 @@ const id = await saveOrder('buysell', {
   priceRangePercent: priceRangePercent ?? null,
   originalAmount: originalAmount ?? null,
   processed: false
-});
+}, req);
 
     return res.json({ ok:true, orderId: id });
   } catch(e){
@@ -2817,7 +2881,7 @@ async function handleRechargeRequest(req, res) {
       return res.status(403).json({ ok:false, error:'Account abnormal, recharge prohibited' });
     }
 
-    const id = await saveOrder('recharge', payload);
+    const id = await saveOrder('recharge', payload, req);
     return res.json({ ok:true, orderId: id });
   } catch(e){ console.error(e); return res.status(500).json({ ok:false, error:e.message }); }
 }
@@ -2829,7 +2893,7 @@ app.post('/proxy/recharge', handleRechargeRequest);
 app.post('/api/telegram/recharge', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = (req.body.platform_id || 'default').toString().trim();
+    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'recharge');
     return res.json({ ok:true });
@@ -2906,7 +2970,7 @@ app.post('/api/order/withdraw', async (req, res) => {
       finalOrderId = await saveOrder('withdraw', {
         ...payload, userId, orderId, amount:amountCoin, estimate:estimateUSDT,
         status:'pending', deducted:true, processed:false
-      });
+      }, req);
     }
     await userRef.child(`${requestPath}/status`).set('completed');
 
@@ -2930,7 +2994,7 @@ function sortByTimeDesc(arr) {
 app.post('/api/telegram/withdraw', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = (req.body.platform_id || 'default').toString().trim();
+    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'withdraw');
     return res.json({ ok:true });
@@ -2943,7 +3007,7 @@ app.post('/api/telegram/withdraw', withImageUpload(upload.single('photo')), asyn
 app.post('/api/telegram/trade', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = (req.body.platform_id || 'default').toString().trim();
+    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'trade');
     return res.json({ ok:true });
@@ -2958,7 +3022,7 @@ app.post('/api/telegram/trade', withImageUpload(upload.single('photo')), async (
 app.post('/api/telegram/plan', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = (req.body.platform_id || 'default').toString().trim();
+    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'plan');
     return res.json({ ok:true });
@@ -2974,7 +3038,7 @@ app.post('/api/telegram/plan', withImageUpload(upload.single('photo')), async (r
 app.post('/api/telegram/loan', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = (req.body.platform_id || 'default').toString().trim();
+    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'loan');
     return res.json({ ok:true });
@@ -3060,7 +3124,7 @@ await sendLoanToTelegram(text, [front, back, hand]);
       time_us: usTime(ts),
       ip: clientIp,
       country: '',
-      platform_id: req.body.platform_id || 'default'
+      platform_id: loanPlatformId
     });
     return res.json({ success: true, orderId });
 
@@ -3071,21 +3135,14 @@ await sendLoanToTelegram(text, [front, back, hand]);
   }
 });
 async function sendPlanOrderToTelegram(order) {
-  const token = process.env.PLAN_TELEGRAM_BOT_TOKEN;
-  const chats = (process.env.PLAN_TELEGRAM_CHAT_IDS || '').split(',').filter(Boolean);
-  if (!token || chats.length === 0) return;
-
-  // ✅ 兜底
   const amount   = Number(order.amount) || 0;
   const rateMin  = Number(order.rateMin) || 0;
   const rateMax  = Number(order.rateMax) || 0;
   const days     = Number(order.days) || 1;
   const currency = order.currency || 'USDT';
   const planName = order.plan || 'Unknown Plan';
-
   const todayEarnings = amount * (rateMin / 100);
   const accumulatedIncome = amount + todayEarnings * days;
-
   const text = `
 📥 New PLAN Order Created📥
 
@@ -3100,14 +3157,8 @@ async function sendPlanOrderToTelegram(order) {
 
 📆 ${new Date().toLocaleString()}
 `.trim();
-
-  for (const chatId of chats) {
-    await axios.post(
-      `https://api.telegram.org/bot${token}/sendMessage`,
-      { chat_id: chatId, text },
-      { timeout: 10000 }
-    );
-  }
+  const platformId = String(order.platform_id || 'default').trim();
+  await sendPlatformTelegram(platformId, text, null, 'plan');
 }
 
 /* ---------------------------------------------------------
@@ -6613,7 +6664,7 @@ app.get('/api/admin/check-platform-update', async (req, res) => {
 // GET /api/platform/by-domain — 根据前端域名匹配平台
 app.get('/api/platform/by-domain', async (req, res) => {
   try {
-    const domain = String(req.query.domain || '').trim();
+    const domain = normalizePlatformDomain(req.query.domain || req.headers.origin || req.headers.referer || '');
     if (!domain) {
       return res.json({ success: true, platform_id: 'default', name: '默认平台' });
     }
@@ -6627,8 +6678,8 @@ app.get('/api/platform/by-domain', async (req, res) => {
         try {
           const p = child.val();
           const pid = String(p.id || child.key || '').trim();
-          const pDomain = String(p.domain || '').trim();
-          if (pid && pid !== 'default' && pDomain && pDomain === domain) {
+          const pDomain = normalizePlatformDomain(p.domain);
+          if (pid && pid !== 'default' && pDomain && pDomain === domain && p.isActive !== false) {
             found = { platform_id: pid, name: p.name || pid };
           }
         } catch(e) {}
