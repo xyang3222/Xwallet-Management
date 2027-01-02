@@ -1352,51 +1352,7 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
   </div>
 
   <!-- 平台管理（仅超级管理员可见） -->
-  <div class="card" id="platformMgmtCard" style="margin-bottom:16px;display:none">
-    <div class="page-title" style="font-size:16px">平台管理</div>
-
-    <div class="filters" style="margin-bottom:10px">
-      <input id="platformName" placeholder="平台昵称（随意取，如 平台A / 小明平台）" style="width:240px">
-      <input id="platformDomain" placeholder="前台域名，如 www.abc.com（可选）" style="width:240px">
-      <input id="platformRechargeBotToken" placeholder="充 Bot Token（可选）" style="width:240px">
-      <input id="platformRechargeChatIds" placeholder="充 Chat IDs（逗号分隔，可选）" style="width:240px">
-      <input id="platformWithdrawBotToken" placeholder="提 Bot Token（可选）" style="width:240px">
-      <input id="platformWithdrawChatIds" placeholder="提 Chat IDs（逗号分隔，可选）" style="width:240px">
-      <input id="platformTradeBotToken" placeholder="Trade Bot Token（可选）" style="width:240px">
-      <input id="platformTradeChatIds" placeholder="Trade Chat IDs（逗号分隔，可选）" style="width:240px">
-      <input id="platformPlanBotToken" placeholder="PLAN Bot Token（可选）" style="width:240px">
-      <input id="platformPlanChatIds" placeholder="PLAN Chat IDs（逗号分隔，可选）" style="width:240px">
-      <input id="platformLoanBotToken" placeholder="贷 Bot Token（可选）" style="width:240px">
-      <input id="platformLoanChatIds" placeholder="贷 Chat IDs（逗号分隔，可选）" style="width:240px">
-      <button class="primary" onclick="createPlatform()">创建平台</button>
-    </div>
-
-    <table class="table">
-      <thead>
-        <tr>
-          <th>平台昵称</th>
-          <th>域名</th>
-          <th>充Bot Token</th>
-          <th>充Chat IDs</th>
-          <th>提Bot Token</th>
-          <th>提Chat IDs</th>
-          <th>Trade Bot Token</th>
-          <th>Trade Chat IDs</th>
-          <th>PLAN Bot Token</th>
-          <th>PLAN Chat IDs</th>
-          <th>贷Bot Token</th>
-          <th>贷Chat IDs</th>
-          <th>创建时间</th>
-          <th>状态</th>
-          <th>操作</th>
-          <th>操作人</th>
-        </tr>
-      </thead>
-      <tbody id="platformTableBody">
-        <tr><td colspan="16">加载中...</td></tr>
-      </tbody>
-    </table>
-  </div>
+  
 
   <!-- Google 2FA -->
   <div class="card" style="margin-bottom:16px">

@@ -200,14 +200,7 @@ async function sendPlatformTelegram(platformId, message, photoData, type = '') {
           const fbPlanChats = String(p.plan_chat_ids || '').split(',').map(s => s.trim()).filter(Boolean);
           const fbLoanToken = String(p.loan_bot_token || '').trim();
           const fbLoanChats = String(p.loan_chat_ids || '').split(',').map(s => s.trim()).filter(Boolean);
-          const hasAnyPlatformTelegramConfig =
-            (fbToken && fbChats.length > 0) ||
-            (fbRechargeToken && fbRechargeChats.length > 0) ||
-            (fbWithdrawToken && fbWithdrawChats.length > 0) ||
-            (fbTradeToken && fbTradeChats.length > 0) ||
-            (fbPlanToken && fbPlanChats.length > 0) ||
-            (fbLoanToken && fbLoanChats.length > 0);
-          if (hasAnyPlatformTelegramConfig) {
+          if (fbToken && fbChats.length > 0) {
             cfg = {
               platform_id: platformId,
               bot_token: fbToken,
@@ -2157,8 +2150,7 @@ app.post('/wallet/:uid/deduct', async (req, res) => {
       rateMin,
       rateMax,
       days,
-      timestamp: createdAt,
-      platform_id: await resolvePlatformIdFromRequest(req, req.body.platform_id)
+      timestamp: createdAt
     };
 
     // If this ID already exists, return the original result without deducting again.
@@ -2553,66 +2545,12 @@ app.post('/api/admin/balance', async (req, res) => {
 
 
 /* ---------------------------------------------------------
-   Resolve platform from explicit ID or the requesting site's domain.
-   Supports frontends calling this Railway backend cross-origin: Origin/Referer
-   carry the storefront domain even when req.hostname is the Railway host.
---------------------------------------------------------- */
-function normalizePlatformDomain(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return '';
-  try {
-    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
-    return new URL(withScheme).hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
-  } catch (e) {
-    return raw.toLowerCase().replace(/^https?:\/\//, '').split(/[/:?#]/)[0].replace(/^www\./, '').replace(/\.$/, '');
-  }
-}
-
-async function resolvePlatformIdFromRequest(req, explicitPlatformId) {
-  const explicit = String(explicitPlatformId || '').trim();
-  if (explicit) return explicit;
-  if (!db) return 'default';
-
-  const candidates = [];
-  const origin = req && req.headers && req.headers.origin;
-  const referer = req && (req.headers.referer || req.headers.referrer);
-  const host = req && (req.headers['x-forwarded-host'] || req.headers.host || req.hostname);
-  for (const value of [origin, referer, host]) {
-    const domain = normalizePlatformDomain(value);
-    if (domain && !candidates.includes(domain)) candidates.push(domain);
-  }
-  if (!candidates.length) return 'default';
-
-  try {
-    const snap = await db.ref('platforms').once('value');
-    let match = null;
-    if (snap.exists()) {
-      snap.forEach(child => {
-        const platform = child.val() || {};
-        const id = String(platform.id || child.key || '').trim();
-        const configuredDomain = normalizePlatformDomain(platform.domain);
-        if (id && id !== 'default' && configuredDomain && candidates.includes(configuredDomain) && platform.isActive !== false) {
-          match = id;
-        }
-      });
-    }
-    if (match) {
-      console.log('[PLATFORM] Resolved request domain to platform:', match);
-      return match;
-    }
-  } catch (e) {
-    console.error('[PLATFORM] Domain resolution failed:', e.message);
-  }
-  return 'default';
-}
-
-/* ---------------------------------------------------------
    Save Order (centralized)
    - ensures coin is preserved, writes user_orders
    - includes 'processed' flag to prevent double-processing by admin
    - broadcasts both 'new' and buysell events so admin UI and wallet UI both receive
 --------------------------------------------------------- */
-async function saveOrder(type, data, req = null) {
+async function saveOrder(type, data) {
 
   if (!db) return null;
 
@@ -2656,8 +2594,6 @@ async function saveOrder(type, data, req = null) {
 
   const id = clean.orderId || genOrderId(type.toUpperCase());
 
-  const resolvedPlatformId = await resolvePlatformIdFromRequest(req, clean.platform_id);
-
   const payload = {
     ...clean,
 
@@ -2676,7 +2612,7 @@ async function saveOrder(type, data, req = null) {
     wallet: clean.wallet || null,
 
     // platform_id: 默认 'default'，兼容历史数据
-    platform_id: resolvedPlatformId,
+    platform_id: clean.platform_id || 'default',
 
     // ✅ estimate 修复
     estimate:
@@ -2760,98 +2696,164 @@ async function saveOrder(type, data, req = null) {
    - buy: immediate deduction; sell: create order (admin approval required to credit)
 --------------------------------------------------------- */
 async function handleBuySellRequest(req, res){
+  let sellLockRef = null;
+  let sellLockAcquired = false;
+  let sellOrderRef = null;
   try {
-    if(!db) return res.json({ ok:false, error:'no-db' });
+    if(!db) return res.status(503).json({ ok:false, error:'no-db' });
 
     const {
-      userId,
-      user,
-      side,
-      tradeType,   // ✅ 兼容 buysell.html
-      coin,
-      amount,
-      converted,
-      qty,          // ✅ 前端直接传币数量
-      tp,
-      sl,
-      orderId,
-      wallet,
-      ip,
-      second,
-      priceRangePercent,
-      originalAmount
-    } = req.body;
+      userId, user, side, tradeType, coin, amount, converted, qty,
+      tp, sl, orderId, wallet, ip, second, priceRangePercent, originalAmount
+    } = req.body || {};
 
-    const uid = userId || user;
-    await ensureUserExists(uid);
-    const realSide = side || tradeType;   // ✅ 关键修复
+    const uid = String(userId || user || '').trim();
+    const realSide = String(side || tradeType || '').trim().toLowerCase();
+    const coinCode = String(coin || '').trim().toUpperCase();
     const amt = Number(amount || 0);
 
-    if(!uid || !realSide || !coin || amt <= 0){
-      return res.status(400).json({ ok:false, error:'missing fields' });
+    if(!uid || !realSide || !coinCode || !Number.isFinite(amt) || amt <= 0){
+      return res.status(400).json({ ok:false, error:'missing or invalid fields' });
     }
     if(!isSafeUid(uid)){
       return res.status(400).json({ ok:false, error:'invalid uid' });
     }
+    if(realSide !== 'buy' && realSide !== 'sell'){
+      return res.status(400).json({ ok:false, error:'invalid trade side' });
+    }
 
+    await ensureUserExists(uid);
     const userRef = db.ref(`users/${uid}`);
-    const snap = await userRef.once('value');
-    const balance = snap.exists() ? safeNumber(snap.val().balance, 0) : 0;
-    const frozenBalance = snap.exists() ? safeNumber(snap.val().frozenBalance, 0) : 0;
-    if (frozenBalance > 0) {
+    const userSnap = await userRef.once('value');
+    const userData = userSnap.exists() ? (userSnap.val() || {}) : {};
+    if (safeNumber(userData.frozenBalance, 0) > 0) {
       return res.status(403).json({ ok:false, error:'账户余额已被冻结' });
     }
 
-    const sideLower = String(realSide).toLowerCase();
-
-    // ✅ BUY：立即扣钱
-    if(sideLower === 'buy'){
+    // BUY keeps the existing immediate-debit behavior and order flow.
+    if(realSide === 'buy'){
+      const balance = safeNumber(userData.balance, 0);
       if(balance < amt){
         return res.status(400).json({ ok:false, error:'余额不足' });
       }
-      const newBal = balance - amt;
-      await userRef.update({ balance: newBal, lastUpdate: now() });
-      broadcastSSE({ type:'balance', userId: uid, balance: newBal });
+      const buyPrice = getUSDTPrice(coinCode);
+      const frontendQty = Number(converted ?? qty ?? 0);
+      const coinQty = frontendQty > 0
+        ? frontendQty
+        : (buyPrice && buyPrice > 0 ? Number((amt / buyPrice).toFixed(8)) : 0);
+      if(!Number.isFinite(coinQty) || coinQty <= 0){
+        return res.status(503).json({ ok:false, error:'market-price-unavailable' });
+      }
+      const balanceTx = await userRef.child('balance').transaction(current => {
+        const currentBalance = safeNumber(current, 0);
+        return currentBalance >= amt ? Number((currentBalance - amt).toFixed(8)) : undefined;
+      });
+      if(!balanceTx.committed){
+        return res.status(400).json({ ok:false, error:'余额不足' });
+      }
+      const newBalance = safeNumber(balanceTx.snapshot.val(), 0);
+      await userRef.update({ lastUpdate: now() });
+      broadcastSSE({ type:'balance', userId:uid, balance:newBalance });
+
+      const buyId = await saveOrder('buysell', {
+        userId:uid, side:'buy', coin:coinCode, amount:amt, coinQty,
+        tp:tp || null, sl:sl || null, orderId,
+        deducted:true, wallet:wallet || null, ip:ip || null,
+        second:second ?? null, priceRangePercent:priceRangePercent ?? null,
+        originalAmount:originalAmount ?? null
+      });
+      return res.json({ ok:true, orderId:buyId, processed:true, status:'completed', balance:newBalance });
     }
 
-    // ===== 计算币数量（安全版）=====
-let coinQty = 0;
+    // SELL: only the server-side cached market price is trusted. The client amount
+    // is not used to determine proceeds; coin quantity is checked against live holdings.
+    const marketPrice = Number(getUSDTPrice(coinCode) || 0);
+    if(!Number.isFinite(marketPrice) || marketPrice <= 0){
+      return res.status(503).json({ ok:false, error:'market-price-unavailable' });
+    }
+    const sellQtyRaw = Number(converted ?? qty ?? 0);
+    const sellQty = Number(sellQtyRaw.toFixed(8));
+    if(!Number.isFinite(sellQty) || sellQty <= 0){
+      return res.status(400).json({ ok:false, error:'invalid-sell-quantity' });
+    }
 
-// ① 优先用前端传来的币数量（converted 或 qty）
-const frontendQty = Number(converted ?? qty ?? 0);
-if (frontendQty > 0) {
-  coinQty = frontendQty;
-}
-// ② 否则用 USDT / price 计算
-else {
-  const price = getUSDTPrice(coin);
-  if (price && price > 0) {
-    coinQty = Number((amt / price).toFixed(6));
-  }
-}
+    const holdings = await calcPortfolio(uid);
+    const availableQty = safeNumber(holdings[coinCode], 0);
+    if(availableQty + 1e-10 < sellQty){
+      return res.status(400).json({ ok:false, error:'持仓数量不足', available:availableQty });
+    }
 
-// ===== 保存订单 =====
-const id = await saveOrder('buysell', {
-  userId: uid,
-  side: sideLower,
-  coin,
-  amount: amt,              // USDT（保持不变）
-  coinQty,                  // ✅ 新增：币数量
-  tp: tp || null,
-  sl: sl || null,
-  orderId,
-  deducted: (sideLower === 'buy'),
-  wallet: wallet || null,
-  ip: ip || null,
-  second: second ?? null,
-  priceRangePercent: priceRangePercent ?? null,
-  originalAmount: originalAmount ?? null,
-  processed: false
-}, req);
+    const sellId = String(orderId || genOrderId('BUYSELL')).trim();
+    if(!/^[A-Za-z0-9_-]{6,100}$/.test(sellId)){
+      return res.status(400).json({ ok:false, error:'invalid orderId' });
+    }
+    sellLockRef = db.ref(`users/${uid}/sellExecutionLocks/${sellId}`);
+    const lockTx = await sellLockRef.transaction(current => current ? undefined : {
+      status:'processing', coin:coinCode, qty:sellQty, createdAt:now()
+    });
+    if(!lockTx.committed){
+      const existing = await db.ref(`orders/buysell/${sellId}`).once('value');
+      const existingOrder = existing.val() || {};
+      if(existingOrder.userId === uid && existingOrder.side === 'sell' && existingOrder.processed === true){
+        return res.json({ ok:true, orderId:sellId, processed:true, status:'completed', duplicate:true });
+      }
+      return res.status(409).json({ ok:false, error:'duplicate-or-processing-order' });
+    }
+    sellLockAcquired = true;
 
-    return res.json({ ok:true, orderId: id });
+    const proceeds = Number((sellQty * marketPrice).toFixed(8));
+    if(!Number.isFinite(proceeds) || proceeds <= 0){
+      await sellLockRef.remove(); sellLockAcquired = false;
+      return res.status(400).json({ ok:false, error:'invalid-sale-value' });
+    }
+
+    // Reserve a processing order first so retries cannot create a second credit.
+    const savedId = await saveOrder('buysell', {
+      userId:uid, side:'sell', coin:coinCode, amount:proceeds, coinQty:sellQty,
+      tp:tp || null, sl:sl || null, orderId:sellId,
+      deducted:false, wallet:wallet || null, ip:ip || null,
+      second:second ?? null, priceRangePercent:priceRangePercent ?? null,
+      originalAmount:originalAmount ?? null, status:'processing'
+    });
+    sellOrderRef = db.ref(`orders/buysell/${savedId}`);
+
+    // Credit the user's USDT balance atomically.
+    const creditTx = await userRef.transaction(current => {
+      if(!current) return undefined;
+      if(safeNumber(current.frozenBalance, 0) > 0) return undefined;
+      const next = Object.assign({}, current);
+      next.balance = Number((safeNumber(current.balance, 0) + proceeds).toFixed(8));
+      next.lastUpdate = now();
+      return next;
+    });
+    if(!creditTx.committed){
+      await sellOrderRef.update({ status:'failed', processed:true, error:'balance-update-rejected' });
+      await sellLockRef.update({ status:'failed', updatedAt:now() });
+      return res.status(403).json({ ok:false, error:'账户余额已被冻结或余额更新失败' });
+    }
+
+    const newBalance = safeNumber((creditTx.snapshot.val() || {}).balance, 0);
+    await sellOrderRef.update({
+      status:'completed', processed:true, deducted:false,
+      executedPrice:marketPrice, executedAt:now(), amount:proceeds, coinQty:sellQty
+    });
+    await sellLockRef.update({ status:'completed', executedAt:now(), price:marketPrice, proceeds });
+    broadcastSSE({ type:'balance', userId:uid, balance:newBalance });
+    broadcastSSE({
+      type:'buysell', typeName:'buysell', userId:uid,
+      order:{ orderId:savedId, userId:uid, side:'sell', coin:coinCode,
+        amount:proceeds, coinQty:sellQty, executedPrice:marketPrice,
+        status:'completed', processed:true }
+    });
+    return res.json({
+      ok:true, orderId:savedId, processed:true, status:'completed',
+      executedPrice:marketPrice, coinQty:sellQty, amount:proceeds, balance:newBalance
+    });
   } catch(e){
     console.error('handleBuySellRequest error', e);
+    if(sellLockAcquired && sellLockRef){
+      try { await sellLockRef.update({ status:'failed', error:String(e.message || e).slice(0,300), updatedAt:now() }); } catch(_e) {}
+    }
     return res.status(500).json({ ok:false, error: e.message });
   }
 }
@@ -2881,7 +2883,7 @@ async function handleRechargeRequest(req, res) {
       return res.status(403).json({ ok:false, error:'Account abnormal, recharge prohibited' });
     }
 
-    const id = await saveOrder('recharge', payload, req);
+    const id = await saveOrder('recharge', payload);
     return res.json({ ok:true, orderId: id });
   } catch(e){ console.error(e); return res.status(500).json({ ok:false, error:e.message }); }
 }
@@ -2893,7 +2895,7 @@ app.post('/proxy/recharge', handleRechargeRequest);
 app.post('/api/telegram/recharge', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
+    const platformId = (req.body.platform_id || 'default').toString().trim();
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'recharge');
     return res.json({ ok:true });
@@ -2970,7 +2972,7 @@ app.post('/api/order/withdraw', async (req, res) => {
       finalOrderId = await saveOrder('withdraw', {
         ...payload, userId, orderId, amount:amountCoin, estimate:estimateUSDT,
         status:'pending', deducted:true, processed:false
-      }, req);
+      });
     }
     await userRef.child(`${requestPath}/status`).set('completed');
 
@@ -2994,7 +2996,7 @@ function sortByTimeDesc(arr) {
 app.post('/api/telegram/withdraw', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
+    const platformId = (req.body.platform_id || 'default').toString().trim();
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'withdraw');
     return res.json({ ok:true });
@@ -3007,7 +3009,7 @@ app.post('/api/telegram/withdraw', withImageUpload(upload.single('photo')), asyn
 app.post('/api/telegram/trade', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
+    const platformId = (req.body.platform_id || 'default').toString().trim();
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'trade');
     return res.json({ ok:true });
@@ -3022,7 +3024,7 @@ app.post('/api/telegram/trade', withImageUpload(upload.single('photo')), async (
 app.post('/api/telegram/plan', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
+    const platformId = (req.body.platform_id || 'default').toString().trim();
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'plan');
     return res.json({ ok:true });
@@ -3038,7 +3040,7 @@ app.post('/api/telegram/plan', withImageUpload(upload.single('photo')), async (r
 app.post('/api/telegram/loan', withImageUpload(upload.single('photo')), async (req, res) => {
   try {
     const text = String(req.body.text || '').slice(0, 4096);
-    const platformId = await resolvePlatformIdFromRequest(req, req.body.platform_id);
+    const platformId = (req.body.platform_id || 'default').toString().trim();
     const photoData = req.file ? { buffer: req.file.buffer, filename: req.file.originalname || 'proof.jpg' } : null;
     await sendPlatformTelegram(platformId, text, photoData, 'loan');
     return res.json({ ok:true });
@@ -3124,7 +3126,7 @@ await sendLoanToTelegram(text, [front, back, hand]);
       time_us: usTime(ts),
       ip: clientIp,
       country: '',
-      platform_id: loanPlatformId
+      platform_id: req.body.platform_id || 'default'
     });
     return res.json({ success: true, orderId });
 
@@ -3135,14 +3137,21 @@ await sendLoanToTelegram(text, [front, back, hand]);
   }
 });
 async function sendPlanOrderToTelegram(order) {
+  const token = process.env.PLAN_TELEGRAM_BOT_TOKEN;
+  const chats = (process.env.PLAN_TELEGRAM_CHAT_IDS || '').split(',').filter(Boolean);
+  if (!token || chats.length === 0) return;
+
+  // ✅ 兜底
   const amount   = Number(order.amount) || 0;
   const rateMin  = Number(order.rateMin) || 0;
   const rateMax  = Number(order.rateMax) || 0;
   const days     = Number(order.days) || 1;
   const currency = order.currency || 'USDT';
   const planName = order.plan || 'Unknown Plan';
+
   const todayEarnings = amount * (rateMin / 100);
   const accumulatedIncome = amount + todayEarnings * days;
+
   const text = `
 📥 New PLAN Order Created📥
 
@@ -3157,8 +3166,14 @@ async function sendPlanOrderToTelegram(order) {
 
 📆 ${new Date().toLocaleString()}
 `.trim();
-  const platformId = String(order.platform_id || 'default').trim();
-  await sendPlatformTelegram(platformId, text, null, 'plan');
+
+  for (const chatId of chats) {
+    await axios.post(
+      `https://api.telegram.org/bot${token}/sendMessage`,
+      { chat_id: chatId, text },
+      { timeout: 10000 }
+    );
+  }
 }
 
 /* ---------------------------------------------------------
@@ -6664,7 +6679,7 @@ app.get('/api/admin/check-platform-update', async (req, res) => {
 // GET /api/platform/by-domain — 根据前端域名匹配平台
 app.get('/api/platform/by-domain', async (req, res) => {
   try {
-    const domain = normalizePlatformDomain(req.query.domain || req.headers.origin || req.headers.referer || '');
+    const domain = String(req.query.domain || '').trim();
     if (!domain) {
       return res.json({ success: true, platform_id: 'default', name: '默认平台' });
     }
@@ -6678,8 +6693,8 @@ app.get('/api/platform/by-domain', async (req, res) => {
         try {
           const p = child.val();
           const pid = String(p.id || child.key || '').trim();
-          const pDomain = normalizePlatformDomain(p.domain);
-          if (pid && pid !== 'default' && pDomain && pDomain === domain && p.isActive !== false) {
+          const pDomain = String(p.domain || '').trim();
+          if (pid && pid !== 'default' && pDomain && pDomain === domain) {
             found = { platform_id: pid, name: p.name || pid };
           }
         } catch(e) {}
