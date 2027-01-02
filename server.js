@@ -3666,7 +3666,7 @@ function normalizeFrontendAdPayload(body){
   const imageData=String(body.imageData||'').trim();
   const buttons=Array.isArray(body.buttons)?body.buttons.slice(0,2).map(b=>({label:String(b&&b.label||'').trim(),url:String(b&&b.url||'').trim()})).filter(b=>b.label&&b.url):[];
   if(!title||title.length>120||!message||message.length>3000)throw new Error('invalid_title_or_message');
-  if(imageData&&(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/i.test(imageData)||imageData.length>2800000))throw new Error('invalid_or_too_large_image');
+  if(!imageData||!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/i.test(imageData)||imageData.length>2800000)throw new Error('invalid_or_too_large_image');
   for(const b of buttons){if(b.label.length>48||b.url.length>2048||(!/^https:\/\//i.test(b.url)&&!/^\/(?!\/)/.test(b.url)))throw new Error('invalid_button');}
   return {title,message,imageData,buttons,active:body.active!==false};
 }
