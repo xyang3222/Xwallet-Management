@@ -1369,82 +1369,49 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
   <!-- 平台管理（仅超级管理员可见） -->
   
 
-  <!-- Google 2FA -->
-  <div class="card" style="margin-bottom:16px;border:1px solid var(--top-blue);border-radius:8px;background:var(--card,#fff);padding:12px;box-sizing:border-box">
-    <div class="page-title" style="font-size:16px">Google 二级验证码（2FA）</div>
+  <!-- Security tools: three functions grouped in one shared frame -->
+  <div class="card xw-security-tools-group" style="margin-bottom:16px;border:1px solid var(--top-blue);border-radius:8px;background:var(--card,#fff);padding:12px;box-sizing:border-box">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:stretch">
+      <section style="flex:1 1 280px;min-width:0;padding:4px">
+        <div class="page-title" style="font-size:16px">Google 二级验证码（2FA）</div>
+        <div class="filters">
+          <input id="gaAdminId" placeholder="管理员账号" style="width:100%">
+          <button class="primary" onclick="generateGoogle2FA()">生成绑定</button>
+        </div>
+        <div id="gaBox" style="display:none;margin-top:12px">
+          <div class="small">请使用 Google Authenticator 扫码：</div>
+          <img id="gaQr" style="margin:8px 0" src="">
+          <input id="gaCode" placeholder="输入 6 位验证码">
+          <button class="primary" onclick="verifyGoogle2FA()">确认绑定</button>
+        </div>
+      </section>
 
-    <div class="filters">
-      <input id="gaAdminId" placeholder="管理员账号" style="width:100%">
-      <button class="primary" onclick="generateGoogle2FA()">生成绑定</button>
-    </div>
+      <section style="flex:1 1 280px;min-width:0;padding:4px">
+        <div class="page-title" style="font-size:16px">重置管理员登录密码</div>
+        <div class="filters">
+          <input id="resetAdminId" placeholder="管理员账号">
+          <input id="resetAdminPassword" placeholder="新登录密码">
+          <button class="primary" onclick="resetAdminLoginPassword()">重置</button>
+        </div>
+      </section>
 
-    <div id="gaBox" style="display:none;margin-top:12px">
-      <div class="small">请使用 Google Authenticator 扫码：</div>
-      <img id="gaQr" style="margin:8px 0" src="">
-      <input id="gaCode" placeholder="输入 6 位验证码">
-      <button class="primary" onclick="verifyGoogle2FA()">确认绑定</button>
+      <section style="flex:1 1 320px;min-width:0;padding:4px">
+        <div class="page-title" style="font-size:16px">重置用户提款密码</div>
+        <div class="filters">
+          <select id="verifyType">
+            <option value="address">钱包地址</option>
+            <option value="order">订单号</option>
+            <option value="userid">用户ID</option>
+          </select>
+          <input id="searchWithdrawWallet" placeholder="已提款的钱包地址">
+          <input id="searchWithdrawOrder" placeholder="订单号（当选择订单号校验时填写）">
+          <input id="searchWithdrawUserId" placeholder="用户ID">
+          <input id="newWithdrawPassword" type="password" placeholder="新提款密码">
+          <button class="primary" onclick="resetWithdrawPassword()">重置</button>
+        </div>
+      </section>
     </div>
   </div>
-
-  <!-- 管理员密码重置 -->
-  <div class="card" style="margin-bottom:16px">
-    <div class="page-title" style="font-size:16px">重置管理员登录密码</div>
-
-    <div class="filters">
-      <input id="resetAdminId" placeholder="管理员账号">
-      <input id="resetAdminPassword" placeholder="新登录密码">
-      <button class="primary" onclick="resetAdminLoginPassword()">重置</button>
-    </div>
-  </div>
-
-  <!-- 用户提款密码重置 -->
-<!-- 用户提款密码重置 -->
-<div class="card">
-  <div class="page-title" style="font-size:16px">重置用户提款密码</div>
-
-  <div class="filters">
-
-    <!-- 校验方式 -->
-    <select id="verifyType">
-      <option value="address">钱包地址</option>
-      <option value="order">订单号</option>
-      <option value="userid">用户ID</option>
-    </select>
-
-    <!-- 已提款的钱包地址 -->
-    <input
-      id="searchWithdrawWallet"
-      placeholder="已提款的钱包地址"
-    >
-
-    <!-- 提款订单号 -->
-    <input
-      id="searchWithdrawOrder"
-      placeholder="订单号（当选择订单号校验时填写）"
-    >
-
-    <!-- 用户ID（新增） -->
-    <input
-      id="searchWithdrawUserId"
-      placeholder="用户ID"
-    >
-
-    <!-- 新提款密码 -->
-    <input
-      id="newWithdrawPassword"
-      type="password"
-      placeholder="新提款密码"
-    >
-
-    <button
-      class="primary"
-      onclick="resetWithdrawPassword()"
-    >重置</button>
-
-  </div>
-</div>
-
-</div>
 
     <div class="footer-note">系统生成：<span id="genTime"></span></div>
   </div>
