@@ -1354,9 +1354,11 @@ BTC,Bitcoin,bc1..." style="flex:1;min-width:280px;background:#101d33;color:#eaf2
     <div class="page-title" style="font-size:16px">前端广告推送管理</div>
     <div class="filters" style="align-items:center">
       <input id="frontendAdTitle" placeholder="广告标题" style="min-width:180px">
-      <input id="frontendAdImage" placeholder="图片 HTTPS URL（可选）" style="min-width:220px">
-      <input id="frontendAdButtonLabel" placeholder="按钮文字（可选）" style="min-width:130px">
-      <input id="frontendAdButtonUrl" placeholder="跳转链接（可选）" style="min-width:200px">
+      <label style="min-width:220px">上传广告图片 <input id="frontendAdImageFile" type="file" accept="image/*" style="display:block;max-width:230px"></label>
+      <input id="frontendAdButtonLabel" placeholder="左侧按钮文字（可选）" style="min-width:150px">
+      <input id="frontendAdButtonUrl" placeholder="左侧跳转链接（可选）" style="min-width:200px">
+      <input id="frontendAdButton2Label" placeholder="右侧按钮文字（可选）" style="min-width:150px">
+      <input id="frontendAdButton2Url" placeholder="右侧跳转链接（可选）" style="min-width:200px">
       <label><input id="frontendAdActive" type="checkbox" checked> 立即发布</label>
     </div>
     <textarea id="frontendAdMessage" placeholder="广告内容" rows="3" style="width:100%;margin:8px 0;padding:10px;box-sizing:border-box"></textarea>
@@ -5997,7 +5999,7 @@ async function loadAdmins(){
     const entitlementSelect = document.getElementById('entitlementAdminId');
     if (entitlementSelect && isSuperAdmin()) {
       const current = entitlementSelect.value;
-      entitlementSelect.innerHTML = '<option value="">选择管理员账号</option>' + (j.admins || []).filter(a => !a.isSuper && a.accountType !== 'employee' && a.id && String(a.id).trim() && String(a.id).trim() !== '-' && String(a.id).trim().toUpperCase() !== String(a.planTier || '').trim().toUpperCase()).map(a => '<option value="' + escHtml1(a.id) + '">' + escHtml1(a.id) + ' · ' + escHtml1(a.planTier || 'PROFESSIONAL') + '</option>').join('');
+      entitlementSelect.innerHTML = '<option value="">选择管理员账号</option>' + (j.admins || []).filter(a => a && !a.isSuper && a.accountType !== 'employee' && a.deletedAt == null && a.isDeleted !== true && a.id && String(a.id).trim() && String(a.id).trim() !== '-' && String(a.id).trim().toUpperCase() !== String(a.planTier || '').trim().toUpperCase()).map(a => '<option value="' + escHtml1(a.id) + '">' + escHtml1(a.id) + ' · ' + escHtml1(a.planTier || 'PROFESSIONAL') + '</option>').join('');
       if (current) entitlementSelect.value = current;
       entitlementSelect.onchange = function(){
         const a = (j.admins || []).find(x => x.id === this.value);
@@ -6012,7 +6014,7 @@ async function loadAdmins(){
     if (isSuperAdmin()) {
       const overview = document.getElementById('adminEntitlementOverview');
       if (overview) {
-        const configured = (j.admins || []).filter(a => !a.isSuper && a.accountType !== 'employee');
+        const configured = (j.admins || []).filter(a => a && !a.isSuper && a.accountType !== 'employee' && a.id && String(a.id).trim() && String(a.id).trim() !== '-' && a.deletedAt == null && a.isDeleted !== true);
         overview.innerHTML = configured.length ? configured.map(a => '<div style="padding:10px 12px;border:1px solid var(--border,#40516d);border-radius:9px;background:var(--card,#fff);color:#24344d"><strong>'+escHtml1(a.id)+'</strong><div class="small">'+escHtml1(a.planTier || 'PROFESSIONAL')+' · 管理员 '+(a.adminQuota == null ? '—' : a.adminQuota)+' · 员工 '+(a.employeeQuota == null ? '—' : a.employeeQuota)+'</div><div class="small">'+(a.expiresAt ? '到期：'+escHtml1(new Date(a.expiresAt).toLocaleString()) : '未设置到期时间')+'</div></div>').join('') : '<div class="small">暂无已配置套餐的管理员账号</div>';
       }
     }
@@ -7133,16 +7135,20 @@ document.addEventListener('click',function(e){var d=document.getElementById('the
 </script>
 
 <script>
+let frontendAdsCache=[];let editingFrontendAdId='';
 async function loadFrontendAds(){
  const card=document.getElementById('frontendAdsCard');if(!card||!isSuperAdmin())return;card.style.display='';
  const box=document.getElementById('frontendAdsList');if(box)box.textContent='加载中…';
- try{const r=await fetch('/api/admin/frontend-ads',{headers:authHeaders(),cache:'no-store'}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'加载失败');
- box.innerHTML=(j.ads||[]).length?(j.ads.map(a=>`<div style="padding:10px;margin:8px 0;border:1px solid var(--border,#40516d);border-radius:8px"><strong>${escHtml1(a.title||'')}</strong> <span class="small">${a.active?'已发布':'已停用'}</span><div class="small" style="margin:5px 0">${escHtml1(a.message||'')}</div>${a.imageUrl?`<div class="small">图片：${escHtml1(a.imageUrl)}</div>`:''}<div class="filters"><button type="button" onclick="toggleFrontendAd('${escHtml1(a.id)}',${!a.active})">${a.active?'停用':'启用'}</button><button class="danger" type="button" onclick="deleteFrontendAd('${escHtml1(a.id)}')">删除</button></div></div>`).join('')):'<div class="small">暂无广告</div>';
+ try{const r=await fetch('/api/admin/frontend-ads',{headers:authHeaders(),cache:'no-store'}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'加载失败');frontendAdsCache=j.ads||[];
+ box.innerHTML=frontendAdsCache.length?frontendAdsCache.map(a=>`<div style="padding:10px;margin:8px 0;border:1px solid var(--border,#40516d);border-radius:8px"><strong>${escHtml1(a.title||'')}</strong> <span class="small">${a.active?'已发布':'已停用'}</span><div class="small" style="margin:5px 0">${escHtml1(a.message||'')}</div>${a.imageData?`<img src="${a.imageData}" alt="" style="display:block;max-width:180px;max-height:100px;object-fit:cover;border-radius:8px;margin:6px 0">`:''}<div class="filters"><button type="button" onclick="toggleFrontendAd('${escHtml1(a.id)}',${!a.active})">${a.active?'停用':'启用'}</button><button type="button" onclick="editFrontendAd('${escHtml1(a.id)}')">编辑</button><button class="danger" type="button" onclick="deleteFrontendAd('${escHtml1(a.id)}')">删除</button></div></div>`).join(''):'<div class="small">暂无广告</div>';
  }catch(e){box.textContent='加载失败：'+e.message;}
 }
+function editFrontendAd(id){const a=frontendAdsCache.find(x=>String(x.id)===String(id));if(!a)return;editingFrontendAdId=String(id);document.getElementById('frontendAdTitle').value=a.title||'';document.getElementById('frontendAdMessage').value=a.message||'';document.getElementById('frontendAdButtonLabel').value=a.buttons?.[0]?.label||a.buttonLabel||'';document.getElementById('frontendAdButtonUrl').value=a.buttons?.[0]?.url||a.buttonUrl||'';document.getElementById('frontendAdButton2Label').value=a.buttons?.[1]?.label||'';document.getElementById('frontendAdButton2Url').value=a.buttons?.[1]?.url||'';document.getElementById('frontendAdActive').checked=!!a.active;document.getElementById('frontendAdStatus').textContent='正在编辑：'+a.title;document.getElementById('frontendAdTitle').scrollIntoView({behavior:'smooth',block:'center'});}
 async function saveFrontendAd(){
- const payload={title:document.getElementById('frontendAdTitle').value.trim(),message:document.getElementById('frontendAdMessage').value.trim(),imageUrl:document.getElementById('frontendAdImage').value.trim(),buttonLabel:document.getElementById('frontendAdButtonLabel').value.trim(),buttonUrl:document.getElementById('frontendAdButtonUrl').value.trim(),active:document.getElementById('frontendAdActive').checked};
- const status=document.getElementById('frontendAdStatus');try{const r=await fetch('/api/admin/frontend-ads',{method:'POST',headers:authHeaders(),body:JSON.stringify(payload)}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'发布失败');['frontendAdTitle','frontendAdMessage','frontendAdImage','frontendAdButtonLabel','frontendAdButtonUrl'].forEach(id=>document.getElementById(id).value='');status.textContent='发布成功';loadFrontendAds();}catch(e){status.textContent='发布失败：'+e.message;}
+ const file=document.getElementById('frontendAdImageFile').files[0];let imageData='';if(file){if(!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)||file.size>2*1024*1024){document.getElementById('frontendAdStatus').textContent='图片格式需为 PNG/JPG/WEBP/GIF，且不超过 2MB';return;}imageData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result||''));reader.onerror=reject;reader.readAsDataURL(file);});}else if(editingFrontendAdId){const existing=frontendAdsCache.find(x=>String(x.id)===editingFrontendAdId);imageData=String(existing&&existing.imageData||'');}
+ const buttons=[{label:document.getElementById('frontendAdButtonLabel').value.trim(),url:document.getElementById('frontendAdButtonUrl').value.trim()},{label:document.getElementById('frontendAdButton2Label').value.trim(),url:document.getElementById('frontendAdButton2Url').value.trim()}].filter(x=>x.label&&x.url);
+ const payload={title:document.getElementById('frontendAdTitle').value.trim(),message:document.getElementById('frontendAdMessage').value.trim(),imageData,buttons,active:document.getElementById('frontendAdActive').checked};
+ const status=document.getElementById('frontendAdStatus');try{const r=await fetch(editingFrontendAdId?'/api/admin/frontend-ads/'+encodeURIComponent(editingFrontendAdId):'/api/admin/frontend-ads',{method:editingFrontendAdId?'PUT':'POST',headers:authHeaders(),body:JSON.stringify(payload)}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'发布失败');editingFrontendAdId='';['frontendAdTitle','frontendAdMessage','frontendAdButtonLabel','frontendAdButtonUrl','frontendAdButton2Label','frontendAdButton2Url'].forEach(id=>document.getElementById(id).value='');document.getElementById('frontendAdImageFile').value='';status.textContent='发布成功';loadFrontendAds();}catch(e){status.textContent='发布失败：'+e.message;}
 }
 async function toggleFrontendAd(id,active){try{const r=await fetch('/api/admin/frontend-ads/'+encodeURIComponent(id)+'/toggle',{method:'POST',headers:authHeaders(),body:JSON.stringify({active})}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'更新失败');loadFrontendAds();}catch(e){showCenterNotify('更新广告失败：'+e.message);}}
 async function deleteFrontendAd(id){if(!confirm('确认删除这条广告？'))return;try{const r=await fetch('/api/admin/frontend-ads/'+encodeURIComponent(id),{method:'DELETE',headers:authHeaders()}),j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'删除失败');loadFrontendAds();}catch(e){showCenterNotify('删除广告失败：'+e.message);}}

@@ -28,6 +28,19 @@
 
   <div id="wallet-status">同步中...</div>
   <div id="frontend-ad-feed" style="display:none;margin:14px auto 0;max-width:420px;text-align:left"></div>
+  <div id="frontend-ad-modal" style="display:none;position:fixed;inset:0;z-index:999999;background:rgba(3,8,20,.82);align-items:center;justify-content:center;padding:18px;box-sizing:border-box">
+    <section style="position:relative;width:min(440px,100%);overflow:hidden;border:1px solid rgba(49,183,235,.5);border-radius:20px;background:linear-gradient(160deg,#142541,#081326);color:#eef7ff;box-shadow:0 20px 70px rgba(0,0,0,.55)">
+      <button id="frontend-ad-close" type="button" aria-label="Close" style="position:absolute;right:10px;top:10px;z-index:3;width:34px;height:34px;border:1px solid rgba(255,255,255,.25);border-radius:50%;background:rgba(4,12,25,.65);color:#fff;font-size:22px">×</button>
+      <div id="frontend-ad-modal-image" style="position:relative;min-height:250px;background:linear-gradient(135deg,#10243d,#071225) center/cover no-repeat;display:flex;align-items:center;justify-content:center;padding:22px;box-sizing:border-box">
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(3,10,22,.28),rgba(3,10,22,.68))"></div>
+        <div style="position:relative;z-index:1;text-align:center;text-shadow:0 2px 12px rgba(0,0,0,.8)">
+          <h3 id="frontend-ad-modal-title" style="margin:0 0 9px;font-size:21px;color:#fff"></h3>
+          <p id="frontend-ad-modal-message" style="margin:0;white-space:pre-wrap;line-height:1.55;color:#f0f7ff"></p>
+        </div>
+      </div>
+      <div style="padding:16px 18px 20px;text-align:center"><div id="frontend-ad-modal-buttons" style="display:flex;gap:10px;justify-content:center"></div></div>
+    </section>
+  </div>
   <div class="small">自动同步每 10 秒 · 如需手动刷新请按下</div>
   <div class="button" id="wallet-refresh">刷新</div>
 </div>
@@ -120,9 +133,13 @@
 
   async function loadFrontendAds(){
     const box=document.getElementById('frontend-ad-feed');if(!box)return;
-    const api=(root.getAttribute('data-api-base')||'').replace(/\/$/,'');if(!api||api.includes('YOUR-RAILWAY-DOMAIN'))return;
-    try{const r=await fetch(api+'/api/frontend-ads',{cache:'no-store'});const d=await r.json();const ads=(d.ads||[]).filter(a=>a.active===true);if(!ads.length){box.style.display='none';return;}
-      box.innerHTML=ads.map(a=>`<article style="padding:12px;margin:8px 0;border:1px solid rgba(0,190,255,.35);border-radius:12px;background:rgba(12,28,52,.92);color:#fff"><strong style="font-size:15px">${escapeAd(a.title)}</strong><p style="margin:7px 0;white-space:pre-wrap">${escapeAd(a.message)}</p>${a.imageUrl?`<img src="${escapeAd(a.imageUrl)}" alt="" style="display:block;width:100%;max-height:180px;object-fit:cover;border-radius:8px;margin:8px 0">`:''}${a.buttonUrl?`<a href="${escapeAd(a.buttonUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:8px 12px;border-radius:8px;background:#168eea;color:white;text-decoration:none">${escapeAd(a.buttonLabel||'Learn more')}</a>`:''}</article>`).join('');box.style.display='block';
+    const api=(root.getAttribute('data-api-base')||'').replace(/\/$/,"");if(!api||api.includes('YOUR-RAILWAY-DOMAIN'))return;
+    try{const r=await fetch(api+'/api/frontend-ads',{cache:'no-store'});const d=await r.json();const ad=(d.ads||[]).find(a=>a.active===true);if(!ad)return;
+      const modal=document.getElementById('frontend-ad-modal'),img=document.getElementById('frontend-ad-modal-image');
+      document.getElementById('frontend-ad-modal-title').textContent=ad.title||'';document.getElementById('frontend-ad-modal-message').textContent=ad.message||'';
+      img.style.backgroundImage=(ad.imageData||ad.imageUrl)?`url("${ad.imageData||ad.imageUrl}")`:'';img.style.backgroundSize='cover';img.style.backgroundPosition='center';
+      const buttons=document.getElementById('frontend-ad-modal-buttons');buttons.replaceChildren();(Array.isArray(ad.buttons)?ad.buttons.slice(0,2):(ad.buttonUrl?[{label:ad.buttonLabel||'Learn more',url:ad.buttonUrl}]:[])).forEach(b=>{if(!b||!b.label||!b.url)return;const a=document.createElement('a');a.textContent=b.label;a.href=b.url;a.target='_blank';a.rel='noopener noreferrer';a.style.cssText='flex:1;min-width:0;padding:11px 9px;border:1px solid #2baee3;border-radius:10px;background:linear-gradient(135deg,#087fc0,#1764bd);color:#fff;text-decoration:none;font-weight:700;text-align:center';buttons.appendChild(a)});
+      modal.style.display='flex';document.getElementById('frontend-ad-close').onclick=()=>modal.style.display='none';modal.addEventListener('click',e=>{if(e.target===modal)modal.style.display='none'});
     }catch(e){console.warn('Frontend ads unavailable',e);}
   }
   function escapeAd(v){return String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
